@@ -79,14 +79,20 @@ impl std::error::Error for ApiError {}
 
 /// Writebook turned the request down because the sign-in's scope doesn't cover it.
 #[derive(Debug)]
-pub struct ScopeTooNarrow;
+pub struct ScopeTooNarrow {
+    read_only: bool,
+}
 
 impl std::fmt::Display for ScopeTooNarrow {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(
-            f,
-            "Writebook says this sign-in can't do that. To manage people and settings, sign in again as an administrator with `writebook instance add <url>`"
-        )
+        if self.read_only {
+            write!(f, "Writebook says this sign-in can't do that: it's read-only")
+        } else {
+            write!(
+                f,
+                "Writebook says this sign-in can't do that. To manage people and settings, sign in again as an administrator with `writebook instance add <url>`"
+            )
+        }
     }
 }
 
@@ -220,7 +226,8 @@ impl Client {
     }
 
     fn request(&mut self, path: &str, request: Request) -> Result<Value> {
-        response_json(path, self.send_renewing(|client| client.send(path, &request))?)
+        let response = self.send_renewing(|client| client.send(path, &request))?;
+        response_json(path, response, self.read_only())
     }
 
     fn multipart(&mut self, path: &str, method: MultipartMethod, parts: &[Part]) -> Result<Value> {
@@ -228,10 +235,12 @@ impl Client {
         let body = multipart_body(&boundary, parts);
         let content_type = format!("multipart/form-data; boundary={boundary}");
 
-        response_json(
-            path,
-            self.send_renewing(|client| client.send_multipart(path, method, &content_type, &body))?,
-        )
+        let response = self.send_renewing(|client| client.send_multipart(path, method, &content_type, &body))?;
+        response_json(path, response, self.read_only())
+    }
+
+    fn read_only(&self) -> bool {
+        self.token.access == creds::Access::ReadOnly
     }
 
     fn send_renewing(&mut self, send: impl Fn(&Client) -> Result<Response>) -> Result<Response> {
@@ -362,7 +371,7 @@ pub fn url_on(host: &str, path: &str) -> Result<String> {
     }
 }
 
-fn response_json(path: &str, mut response: Response) -> Result<Value> {
+fn response_json(path: &str, mut response: Response, read_only: bool) -> Result<Value> {
     let status = response.status().as_u16();
     let scope_too_narrow = response
         .headers()
@@ -371,7 +380,7 @@ fn response_json(path: &str, mut response: Response) -> Result<Value> {
         .is_some_and(|it| it.contains("insufficient_scope"));
 
     if status == 403 && scope_too_narrow {
-        Err(ScopeTooNarrow.into())
+        Err(ScopeTooNarrow { read_only }.into())
     } else {
         answer_json(path, status, response.body_mut().read_to_string())
     }
@@ -436,4 +445,23 @@ fn multipart_boundary() -> String {
         .expect("clock before 1970")
         .as_nanos();
     format!("writebook-{nanos}-{}", std::process::id())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn says_what_a_sign_in_lacks() {
+        assert!(
+            ScopeTooNarrow { read_only: true }
+                .to_string()
+                .ends_with("it's read-only")
+        );
+        assert!(
+            ScopeTooNarrow { read_only: false }
+                .to_string()
+                .contains("sign in again as an administrator")
+        );
+    }
 }

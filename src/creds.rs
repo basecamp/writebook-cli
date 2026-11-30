@@ -483,21 +483,31 @@ fn access_from(body: &Value) -> Access {
 }
 
 fn request_device_authorization(host: &str, access: Access) -> Result<Value> {
-    let scope = match access {
-        Access::Full => "read write admin",
-        Access::ReadOnly => "read",
+    let (status, body) = match access {
+        Access::ReadOnly => post_device_authorization(host, "read")?,
+        // Writebooks from before the admin scope refuse it as an unknown scope.
+        Access::Full => match post_device_authorization(host, "read write admin")? {
+            (400, body) if body["error"] == "invalid_scope" => post_device_authorization(host, "read write")?,
+            answer => answer,
+        },
     };
 
+    if status == 200 {
+        Ok(body)
+    } else {
+        bail!("{host} does not support device sign-in — is it running a Writebook with the CLI API?")
+    }
+}
+
+fn post_device_authorization(host: &str, scope: &str) -> Result<(u16, Value)> {
     let mut response = api::agent()
         .post(&format!("{host}/oauth/device_authorizations"))
         .send_form([("client_id", CLIENT_ID), ("scope", scope)])
         .with_context(|| format!("could not reach {host}"))?;
 
-    if response.status() != 200 {
-        bail!("{host} does not support device sign-in — is it running a Writebook with the CLI API?");
-    }
-
-    Ok(response.body_mut().read_json()?)
+    let status = response.status().as_u16();
+    let body = response.body_mut().read_json().unwrap_or(Value::Null);
+    Ok((status, body))
 }
 
 fn post_token_request(host: &str, form: &[(&str, &str)]) -> Result<(u16, Value)> {

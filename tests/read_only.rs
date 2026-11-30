@@ -76,6 +76,35 @@ fn signs_in_with_full_access_unless_asked() {
 }
 
 #[test]
+fn signs_in_to_a_writebook_from_before_the_admin_scope_without_it() {
+    let server = Server::start(|request| match request.path.as_str() {
+        "/oauth/device_authorizations" if request.body.contains("admin") => reply(400, r#"{"error":"invalid_scope"}"#),
+        "/oauth/device_authorizations" => support::device_authorization(request),
+        "/oauth/tokens" => reply(
+            200,
+            r#"{"access_token":"wb_at_1","token_type":"Bearer","expires_in":3600,"refresh_token":"wb_rt_1","scope":"read write"}"#,
+        ),
+        _ => reply(404, ""),
+    });
+    let config = tempdir();
+    let env = [("XDG_CONFIG_HOME", config.to_str().unwrap())];
+
+    let started = writebook(&["instance", "add", &server.url], &env);
+    assert!(started.status.success(), "{}", stderr(&started));
+    let finished = writebook(&["instance", "add", &server.url, "--code", "WXYZ-2345"], &env);
+    assert!(finished.status.success(), "{}", stderr(&finished));
+
+    let asked: Vec<String> = server
+        .requests()
+        .into_iter()
+        .filter(|it| it.path == "/oauth/device_authorizations")
+        .map(|it| it.body)
+        .collect();
+    assert_eq!(asked.len(), 2, "{asked:?}");
+    assert!(!asked[1].contains("admin"), "{asked:?}");
+}
+
+#[test]
 fn turns_down_full_access_when_read_only_was_asked() {
     let server = fake_writebook("");
     let config = tempdir();
