@@ -76,13 +76,14 @@ async fn serve_http(host: String, read_only: bool, address: &str) -> Result<()> 
         .await
         .with_context(|| format!("could not listen on {address}"))?;
     let served = host.clone();
+    let logged = host.clone();
     let writebook = Writebook {
         origin: Origin::Served { host },
         read_only,
     };
 
     log::serving(
-        &served,
+        &logged,
         "http",
         Some(format!("http://{}/mcp", listener.local_addr()?)),
         read_only,
@@ -96,9 +97,21 @@ async fn serve_http(host: String, read_only: bool, address: &str) -> Result<()> 
         .with_json_response(true);
     let service: StreamableHttpService<Writebook, NeverSessionManager> =
         StreamableHttpService::new(move || Ok(writebook.clone()), Default::default(), config);
+    let metadata = move |headers: axum::http::HeaderMap| {
+        let served = served.clone();
+        async move { resource_metadata(&headers, &served) }
+    };
     let router = axum::Router::new()
         .route_service("/mcp", service)
-        .layer(middleware::from_fn(require_token))
+        .route_layer(middleware::from_fn(require_token))
+        .route(
+            "/.well-known/oauth-protected-resource",
+            axum::routing::get(metadata.clone()),
+        )
+        .route(
+            "/.well-known/oauth-protected-resource/mcp",
+            axum::routing::get(metadata),
+        )
         .layer(middleware::from_fn(log_request));
 
     axum::serve(listener, router)
@@ -120,17 +133,51 @@ async fn log_request(request: Request, next: Next) -> Response {
     response
 }
 
+// A request without a token is pointed at the resource metadata, which names
+// the Writebook to sign in with (RFC 9728), so an MCP client can sign the
+// person in there.
 async fn require_token(request: Request, next: Next) -> Response {
     if bearer(request.headers()).is_some() {
         next.run(request).await
     } else {
+        let challenge = format!(
+            r#"Bearer resource_metadata="{}/.well-known/oauth-protected-resource""#,
+            public_url(request.headers())
+        );
+
         (
             StatusCode::UNAUTHORIZED,
-            [(header::WWW_AUTHENTICATE, "Bearer")],
+            [(header::WWW_AUTHENTICATE, challenge)],
             "a Writebook token is required\n",
         )
             .into_response()
     }
+}
+
+fn resource_metadata(headers: &axum::http::HeaderMap, writebook: &str) -> Response {
+    let metadata = serde_json::json!({
+        "resource": format!("{}/mcp", public_url(headers)),
+        "resource_name": "Writebook",
+        "authorization_servers": [writebook],
+        "scopes_supported": ["read", "write"],
+        "bearer_methods_supported": ["header"],
+    });
+
+    ([(header::CONTENT_TYPE, "application/json")], metadata.to_string()).into_response()
+}
+
+// Behind a proxy that ends https, like ONCE's, X-Forwarded-Proto says so.
+fn public_url(headers: &axum::http::HeaderMap) -> String {
+    let scheme = match headers.get("x-forwarded-proto").and_then(|it| it.to_str().ok()) {
+        Some("https") => "https",
+        _ => "http",
+    };
+    let host = headers
+        .get(header::HOST)
+        .and_then(|it| it.to_str().ok())
+        .unwrap_or("localhost");
+
+    format!("{scheme}://{host}")
 }
 
 fn bearer(headers: &axum::http::HeaderMap) -> Option<String> {

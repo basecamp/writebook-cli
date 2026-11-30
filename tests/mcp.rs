@@ -182,25 +182,7 @@ fn needs_an_instance_on_stdio() {
 fn serves_each_http_caller_with_their_own_token() {
     let server = fake_writebook();
     let config = tempdir();
-    let mut child = Command::new(env!("CARGO_BIN_EXE_writebook"))
-        .args(["mcp", "--instance", &server.url, "--serve", "127.0.0.1:0"])
-        .env_remove("WRITEBOOK_TOKEN")
-        .env("XDG_CONFIG_HOME", &config)
-        .env("WRITEBOOK_NO_KEYRING", "1")
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::piped())
-        .spawn()
-        .unwrap();
-    let mut logs = BufReader::new(child.stderr.take().unwrap());
-    let mut serving = String::new();
-    logs.read_line(&mut serving).unwrap();
-    let serving: Value = serde_json::from_str(&serving).unwrap();
-    assert_eq!(
-        (&serving["event"], &serving["instance"], &serving["transport"]),
-        (&json!("serving"), &json!(server.url), &json!("http"))
-    );
-    let endpoint = serving["address"].as_str().unwrap().to_string();
+    let (mut child, mut logs, endpoint) = serve(&server, &config);
 
     let anonymous = post(
         &endpoint,
@@ -423,6 +405,71 @@ fn initialize() -> Value {
         "method": "initialize",
         "params": { "protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": { "name": "test", "version": "1" } },
     })
+}
+
+#[test]
+fn points_mcp_clients_at_the_writebook_to_sign_in_with() {
+    let server = fake_writebook();
+    let config = tempdir();
+    let (mut child, _logs, endpoint) = serve(&server, &config);
+    let base = endpoint.trim_end_matches("/mcp");
+    let agent: ureq::Agent = ureq::Agent::config_builder().http_status_as_error(false).build().into();
+
+    let anonymous = agent.post(&endpoint).send_json(initialize()).unwrap();
+    assert_eq!(anonymous.status().as_u16(), 401);
+    assert_eq!(
+        anonymous.headers().get("www-authenticate").unwrap().to_str().unwrap(),
+        format!(r#"Bearer resource_metadata="{base}/.well-known/oauth-protected-resource""#)
+    );
+
+    for path in [
+        "/.well-known/oauth-protected-resource",
+        "/.well-known/oauth-protected-resource/mcp",
+    ] {
+        let mut response = agent.get(&format!("{base}{path}")).call().unwrap();
+        assert_eq!(response.status().as_u16(), 200, "{path}");
+        let metadata: Value = serde_json::from_str(&response.body_mut().read_to_string().unwrap()).unwrap();
+        assert_eq!(metadata["resource"], json!(endpoint));
+        assert_eq!(metadata["authorization_servers"], json!([server.url]));
+    }
+
+    let mut behind_https = agent
+        .get(&format!("{base}/.well-known/oauth-protected-resource"))
+        .header("X-Forwarded-Proto", "https")
+        .call()
+        .unwrap();
+    let metadata: Value = serde_json::from_str(&behind_https.body_mut().read_to_string().unwrap()).unwrap();
+    assert_eq!(metadata["resource"], json!(endpoint.replace("http://", "https://")));
+
+    child.kill().unwrap();
+    child.wait().unwrap();
+}
+
+fn serve(
+    server: &Server,
+    config: &std::path::Path,
+) -> (std::process::Child, BufReader<std::process::ChildStderr>, String) {
+    let mut child = Command::new(env!("CARGO_BIN_EXE_writebook"))
+        .args(["mcp", "--instance", &server.url, "--serve", "127.0.0.1:0"])
+        .env_remove("WRITEBOOK_TOKEN")
+        .env("XDG_CONFIG_HOME", config)
+        .env("WRITEBOOK_NO_KEYRING", "1")
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut logs = BufReader::new(child.stderr.take().unwrap());
+    let mut serving = String::new();
+    logs.read_line(&mut serving).unwrap();
+    let serving: Value = serde_json::from_str(&serving).unwrap();
+    assert_eq!(
+        (&serving["event"], &serving["instance"], &serving["transport"]),
+        (&json!("serving"), &json!(server.url), &json!("http"))
+    );
+    let endpoint = serving["address"].as_str().unwrap().to_string();
+
+    (child, logs, endpoint)
 }
 
 fn post(endpoint: &str, token: Option<&str>, body: &Value) -> (u16, String) {
