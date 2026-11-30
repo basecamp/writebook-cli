@@ -431,6 +431,8 @@ fn points_mcp_clients_at_the_writebook_to_sign_in_with() {
         let metadata: Value = serde_json::from_str(&response.body_mut().read_to_string().unwrap()).unwrap();
         assert_eq!(metadata["resource"], json!(resource), "{path}");
         assert_eq!(metadata["authorization_servers"], json!([server.url]));
+        assert_eq!(metadata["scopes_supported"], json!(["read", "write"]), "{path}");
+        assert_eq!(metadata["bearer_methods_supported"], json!(["header"]), "{path}");
     }
 
     let mut behind_https = agent
