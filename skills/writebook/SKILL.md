@@ -86,8 +86,7 @@ profile, pass `--profile <name>`.
 Signing in uses the browser. The CLI prints a link. The user opens the link on
 any device, signs in to Writebook, and approves the request. Writebook then
 shows an approval code. The user types the code into the CLI, or waits until
-the CLI sees the approval. The CLI stores the sign-in in the system keyring
-and renews it when it expires.
+the CLI sees the approval.
 
 When you run the CLI as an agent, the user can't type into the CLI, so signing
 in takes these steps:
@@ -287,10 +286,6 @@ To give other people's agents access to one instance, run it as a server:
 writebook mcp --instance https://books.example.com --serve 0.0.0.0:8080
 ```
 
-The server doesn't use the user's sign-in. Each request must send a Writebook
-token as a Bearer header. The server sends the token only to that instance. The
-server uses plain HTTP, so put it behind https unless it listens only on this
-computer. The Docker image `ghcr.io/basecamp/writebook-cli` runs the same
-command.
+Each request to the server sends a Writebook token as a Bearer header.
 
 If you already use the CLI, you don't need the MCP server.

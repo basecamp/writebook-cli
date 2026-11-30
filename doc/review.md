@@ -68,13 +68,19 @@ without it. A bug fix comes with a test that fails on the bug.
 #### DOC-1: README and SKILL.md match what the CLI does
 
 A change that adds, removes or changes a command, a flag, an MCP tool or what one of them does
-updates `README.md` and `skills/writebook/SKILL.md` to match.
+updates `README.md` to match, and `skills/writebook/SKILL.md` when it changes how an agent uses
+the CLI.
 
 #### DOC-2: Plain wording
 
 Docs, help text, error messages and output say what they mean in plain words. No metaphors,
 personified code or clever phrasing where a literal phrase exists. An error says what went wrong
 and, when there's something to do about it, what to do.
+
+#### DOC-3: SKILL.md only says how to use the CLI
+
+`skills/writebook/SKILL.md` is read by agents using the CLI. It doesn't get implementation
+details, advice for whoever runs a server, or text about the skill itself.
 
 ### Style
 
