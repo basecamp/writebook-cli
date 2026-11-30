@@ -108,7 +108,21 @@ read-only one isn't offered "new book".
 
 ### Tokens
 
-Instead of signing in, you can set two environment variables:
+A profile can sign in with an API token instead of a browser approval. The
+user makes the token in their profile in Writebook. Pass it on standard
+input, never as an argument:
+
+```sh
+writebook instance add <url> --api-token < token.txt
+writebook profile add <name> --api-token < token.txt
+```
+
+The CLI checks the token with the instance, then stores it like a sign-in.
+An API token can only read, so `push` stops with an error. It doesn't expire;
+if the instance stops accepting it, add a new one. Removing the profile or
+the instance revokes it.
+
+For a one-off run, or in CI, set two environment variables instead:
 
 - `WRITEBOOK_TOKEN`: an API token.
 - `WRITEBOOK_TOKEN_HOST`: the URL of the instance that the token is for. The

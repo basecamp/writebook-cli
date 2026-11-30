@@ -10,13 +10,7 @@ use crate::output::{self, Breadcrumb, Format};
 
 /// Sign in to an instance and keep it in the inventory. Adding one that's
 /// already there signs in to it again, or adds the profile when it's new.
-pub fn add(
-    target: &str,
-    alias: Option<&str>,
-    profile: Option<&str>,
-    code: Option<&str>,
-    access: creds::Access,
-) -> Result<()> {
+pub fn add(target: &str, alias: Option<&str>, profile: Option<&str>, method: creds::Method) -> Result<()> {
     let inventory = Inventory::load()?;
 
     match inventory
@@ -33,7 +27,7 @@ pub fn add(
 
             let profile = profile.unwrap_or(&instance.default_profile);
 
-            if creds::sign_in(&instance.url, profile, code, access)? {
+            if creds::sign_in(&instance.url, profile, method)? {
                 record_sign_in(&existing, &instance.url, profile)?;
                 println!("Signed in to {existing} ({}) as {profile}.", instance.url);
             }
@@ -54,7 +48,7 @@ pub fn add(
                 bail!("there already is an instance called '{alias}'. Pick another with --alias");
             }
 
-            if creds::sign_in(&host, profile, code, access)? {
+            if creds::sign_in(&host, profile, method)? {
                 record_sign_in(&alias, &host, profile)?;
                 println!("Added {alias} ({host}), signed in as {profile}.");
             }
@@ -98,6 +92,7 @@ struct Row {
     profile: String,
     signed_in: bool,
     read_only: bool,
+    api_token: bool,
 }
 
 impl Row {
@@ -110,7 +105,9 @@ impl Row {
     }
 
     fn status_cell(&self) -> String {
-        if self.read_only {
+        if self.api_token {
+            format!("Signed in as {} with an API token", self.profile)
+        } else if self.read_only {
             format!("Signed in as {}, read-only", self.profile)
         } else if self.signed_in {
             format!("Signed in as {}", self.profile)
@@ -128,6 +125,7 @@ pub fn list(format: Format) -> Result<()> {
 
     for (alias, instance) in &inventory.instances {
         let access = creds::stored_access(&instance.url, &instance.default_profile)?;
+        let kind = creds::stored_kind(&instance.url, &instance.default_profile)?;
 
         rows.push(Row {
             alias: alias.clone(),
@@ -136,6 +134,7 @@ pub fn list(format: Format) -> Result<()> {
             profile: instance.default_profile.clone(),
             signed_in: access.is_some(),
             read_only: access == Some(creds::Access::ReadOnly),
+            api_token: kind == Some(creds::Kind::ApiToken),
         });
     }
 

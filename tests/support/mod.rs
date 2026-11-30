@@ -20,8 +20,23 @@ pub fn writebook(args: &[&str], env: &[(&str, &str)]) -> Output {
     writebook_in(&std::env::current_dir().unwrap(), args, env)
 }
 
+/// Like writebook, with this given on standard input.
+pub fn writebook_with_input(args: &[&str], env: &[(&str, &str)], input: &str) -> Output {
+    let (mut command, _config) = command_in(&std::env::current_dir().unwrap(), args, env);
+    command.stdin(Stdio::piped());
+
+    let mut child = command.spawn().unwrap();
+    std::io::Write::write_all(&mut child.stdin.take().unwrap(), input.as_bytes()).unwrap();
+    child.wait_with_output().unwrap()
+}
+
 /// Like writebook, run in the given directory.
 pub fn writebook_in(dir: &std::path::Path, args: &[&str], env: &[(&str, &str)]) -> Output {
+    let (mut command, _config) = command_in(dir, args, env);
+    command.output().unwrap()
+}
+
+fn command_in(dir: &std::path::Path, args: &[&str], env: &[(&str, &str)]) -> (Command, TempDir) {
     let config = tempdir();
     let mut command = Command::new(env!("CARGO_BIN_EXE_writebook"));
 
@@ -43,7 +58,7 @@ pub fn writebook_in(dir: &std::path::Path, args: &[&str], env: &[(&str, &str)]) 
         command.env(key, value);
     }
 
-    command.output().unwrap()
+    (command, config)
 }
 
 /// A folder that's deleted when it goes out of scope. Tests run side by side,

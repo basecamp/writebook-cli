@@ -202,8 +202,13 @@ enum InstanceCommand {
         #[usage(long)]
         code: Option<String>,
         #[usage(help = "Sign in so this device can read books but not change them")]
-        #[usage(long)]
+        #[usage(long, conflicts = "api_token")]
         read_only: bool,
+        #[usage(
+            help = "Sign in with an API token from your profile in Writebook instead, read from standard input. API tokens can only read"
+        )]
+        #[usage(long, conflicts = "code")]
+        api_token: bool,
     },
     #[usage(help = "List instances and whether you're signed in to each")]
     List {
@@ -244,8 +249,13 @@ enum ProfileCommand {
         #[usage(long)]
         code: Option<String>,
         #[usage(help = "Sign in so this device can read books but not change them")]
-        #[usage(long)]
+        #[usage(long, conflicts = "api_token")]
         read_only: bool,
+        #[usage(
+            help = "Sign in with an API token from your profile in Writebook instead, read from standard input. API tokens can only read"
+        )]
+        #[usage(long, conflicts = "code")]
+        api_token: bool,
     },
     #[usage(help = "List an instance's profiles; * marks the default")]
     List {
@@ -375,12 +385,12 @@ fn run(cli: Cli) -> Result<()> {
                 alias,
                 code,
                 read_only,
+                api_token,
             } => instance::add(
                 &url,
                 alias.as_deref(),
                 cli.profile.as_deref(),
-                code.as_deref(),
-                creds::Access::from_flag(read_only),
+                creds::Method::from_flags(code.as_deref(), read_only, api_token),
             ),
             InstanceCommand::List { json, markdown, jq } => instance::list(Format::from_flags(json, markdown, jq)?),
             InstanceCommand::Remove { instance } => instance::remove(&instance),
@@ -392,11 +402,11 @@ fn run(cli: Cli) -> Result<()> {
                 instance,
                 code,
                 read_only,
+                api_token,
             } => profile::add(
                 &name,
                 instance.as_deref(),
-                code.as_deref(),
-                creds::Access::from_flag(read_only),
+                creds::Method::from_flags(code.as_deref(), read_only, api_token),
             ),
             ProfileCommand::List { instance } => profile::list(instance.as_deref()),
             ProfileCommand::Remove { name, instance } => profile::remove(&name, instance.as_deref()),

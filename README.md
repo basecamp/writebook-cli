@@ -26,7 +26,13 @@ Sign in to your Writebook. The CLI prints a link to approve in the browser:
 writebook instance add https://books.example.com
 ```
 
-Add `--read-only` if this device only needs to read books.
+Add `--read-only` if this device only needs to read books. To sign in without
+approving anything, use an API token from your Writebook profile instead. It
+can only read:
+
+```sh
+writebook instance add https://books.example.com --api-token < token.txt
+```
 
 Find a book and read it:
 
