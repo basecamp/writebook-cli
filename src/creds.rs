@@ -25,6 +25,8 @@ mod sign_in;
 mod storage;
 pub use sign_in::{forget_unfinished_sign_ins, sign_in};
 
+const API_TOKEN_PREFIX: &str = "wb_api_";
+
 const CLIENT_ID: &str = "writebook-cli";
 const DEVICE_CODE_GRANT_TYPE: &str = "urn:ietf:params:oauth:grant-type:device_code";
 const EXPIRY_SLACK: u64 = 30;
@@ -43,6 +45,47 @@ pub struct Credentials {
     pub expires_at: u64,
     #[serde(default)]
     pub access: Access,
+    #[serde(default)]
+    pub kind: SignInKind,
+}
+
+impl Credentials {
+    fn api_token(token: String) -> Credentials {
+        Credentials {
+            access_token: token,
+            refresh_token: String::new(),
+            expires_at: u64::MAX,
+            access: Access::ReadOnly,
+            kind: SignInKind::ApiToken,
+        }
+    }
+}
+
+#[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Debug, Default)]
+#[serde(rename_all = "kebab-case")]
+pub enum SignInKind {
+    #[default]
+    Browser,
+    ApiToken,
+}
+
+#[derive(Clone, Copy)]
+pub enum Method<'a> {
+    Browser { code: Option<&'a str>, access: Access },
+    ApiToken,
+}
+
+impl Method<'_> {
+    pub fn from_flags(code: Option<&str>, read_only: bool, api_token: bool) -> Method<'_> {
+        if api_token {
+            Method::ApiToken
+        } else {
+            Method::Browser {
+                code,
+                access: Access::from_flag(read_only),
+            }
+        }
+    }
 }
 
 /// What a sign-in may do. Writebook calls a read-only one scope "read".
@@ -70,7 +113,7 @@ impl Token {
     /// WRITEBOOK_TOKEN can only be told apart by its prefix: API tokens only
     /// read, and the rest are what a sign-in handed out.
     pub fn given(value: String) -> Token {
-        let access = if value.starts_with("wb_api_") {
+        let access = if value.starts_with(API_TOKEN_PREFIX) {
             Access::ReadOnly
         } else {
             Access::Full
@@ -187,6 +230,14 @@ pub fn renewed_access_token(host: &str) -> Result<Token> {
 }
 
 fn refresh_or_sign_in_again(host: &str, profile: &str, credentials: &Credentials) -> Result<Token> {
+    if credentials.kind == SignInKind::ApiToken {
+        bail!(
+            "{host} didn't accept the API token {profile} signs in with; it may have been revoked. \
+             Add a new one with `{} --api-token`",
+            inventory::sign_in_command(host, profile)
+        );
+    }
+
     match refresh(host, profile, credentials) {
         Ok(refreshed) => Ok(refreshed.into()),
         Err(_) => Ok(sign_in_at_terminal(host, profile, credentials.access)?.into()),
@@ -253,10 +304,34 @@ impl std::fmt::Display for RenewalFailed {
 
 impl std::error::Error for RenewalFailed {}
 
+pub fn rejected_token_advice(host: &str) -> String {
+    if GIVEN_TOKEN.get().is_some() {
+        "Check WRITEBOOK_TOKEN".to_string()
+    } else {
+        match inventory::profile_for(host) {
+            Ok(profile) => {
+                let command = inventory::sign_in_command(host, &profile);
+
+                match stored_kind(host, &profile) {
+                    Ok(Some(SignInKind::ApiToken)) => {
+                        format!("It may have been revoked. Add a new one with `{command} --api-token`")
+                    }
+                    _ => format!("Sign in again with `{command}`"),
+                }
+            }
+            Err(_) => format!("Sign in again with `writebook instance add {host}`"),
+        }
+    }
+}
+
 /// What the stored sign-in to this site as this profile may do, if there is
 /// one. It may have expired; it's renewed when used.
 pub fn stored_access(host: &str, profile: &str) -> Result<Option<Access>> {
     Ok(storage::load(host, profile)?.map(|it| it.access))
+}
+
+pub fn stored_kind(host: &str, profile: &str) -> Result<Option<SignInKind>> {
+    Ok(storage::load(host, profile)?.map(|it| it.kind))
 }
 
 /// Whether the CLI has a token for this site that may change books. No
@@ -279,6 +354,13 @@ pub fn ensure_can_write(host: &str) -> Result<()> {
         Some(_) => Ok(()),
         None => {
             let profile = inventory::profile_for(host)?;
+
+            if stored_kind(host, &profile)? == Some(SignInKind::ApiToken) {
+                bail!(
+                    "you're signed in to {host} as {profile} with an API token, which can't change books. \
+                     Sign in as a profile that can, like `writebook profile add editor`, and make it the default"
+                );
+            }
 
             if stored_access(host, &profile)? == Some(Access::ReadOnly) {
                 bail!(
@@ -312,9 +394,14 @@ pub fn forget(host: &str, profile: &str) -> Result<()> {
 fn revoke(host: &str, credentials: &Credentials) -> Result<()> {
     ensure_private_connection(host)?;
 
+    let token = match credentials.kind {
+        SignInKind::Browser => credentials.refresh_token.as_str(),
+        SignInKind::ApiToken => credentials.access_token.as_str(),
+    };
+
     let response = api::agent()
         .post(&format!("{host}/oauth/revocations"))
-        .send_form([("client_id", CLIENT_ID), ("token", credentials.refresh_token.as_str())])
+        .send_form([("client_id", CLIENT_ID), ("token", token)])
         .with_context(|| format!("could not reach {host}"))?;
 
     if response.status() == 200 {
@@ -430,6 +517,7 @@ fn credentials_from(body: &Value) -> Result<Credentials> {
         refresh_token: string_field(body, "refresh_token")?,
         expires_at: now() + body["expires_in"].as_u64().unwrap_or(3600),
         access: access_from(body),
+        kind: SignInKind::Browser,
     })
 }
 

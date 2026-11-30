@@ -18,10 +18,11 @@ use std::sync::mpsc;
 use std::time::Duration;
 
 use super::{
-    Access, CLIENT_ID, Credentials, DEVICE_CODE_GRANT_TYPE, credentials_from, ensure_private_connection,
-    error_description, now, post_token_request, request_device_authorization, revoke, someone_can_approve, storage,
-    string_field,
+    API_TOKEN_PREFIX, Access, CLIENT_ID, Credentials, DEVICE_CODE_GRANT_TYPE, Method, Token, credentials_from,
+    ensure_private_connection, error_description, now, post_token_request, request_device_authorization, revoke,
+    someone_can_approve, storage, string_field,
 };
+use crate::api::{self, ApiError, TokenRejected};
 use crate::{config, fsutil, inventory};
 
 #[derive(Serialize, Deserialize, Clone)]
@@ -47,14 +48,19 @@ enum Attempt {
     NotApprovedYet,
 }
 
-/// Sign in to a site as a profile: all at once at a terminal, otherwise in two
-/// steps, finishing with the approval code. False when only the first step
-/// is done.
+/// Sign in to a site as a profile, with an API token or in a browser. In a
+/// browser it's all at once at a terminal, otherwise in two steps, finishing
+/// with the approval code. False when only the first step is done.
 /// The access asked for is remembered with a pending sign-in, so finishing
 /// one with the approval code needs only the code.
 /// A read-only sign-in that comes back with more access is revoked, not kept.
-pub fn sign_in(host: &str, profile: &str, code: Option<&str>, access: Access) -> Result<bool> {
+pub fn sign_in(host: &str, profile: &str, method: Method) -> Result<bool> {
     ensure_private_connection(host)?;
+
+    let (code, access) = match method {
+        Method::ApiToken => return with_api_token(host, profile).map(|_| true),
+        Method::Browser { code, access } => (code, access),
+    };
 
     match code {
         Some(code) => finish_with_code(host, profile, code).map(|_| true),
@@ -384,4 +390,51 @@ fn save_pending(file: &PendingSignIns) -> Result<()> {
 
 fn pending_path() -> Result<PathBuf> {
     Ok(config::dir()?.join("pending-sign-ins.json"))
+}
+
+fn with_api_token(host: &str, profile: &str) -> Result<()> {
+    let token = read_api_token(host)?;
+
+    if !token.starts_with(API_TOKEN_PREFIX) {
+        bail!(
+            "that isn't a Writebook API token, which starts with {API_TOKEN_PREFIX}. Make one in your profile on {host}"
+        );
+    }
+
+    match api::Client::with_token(host, Token::given(token.clone())).get("/books.json") {
+        Ok(_) => {}
+        Err(error) if error.downcast_ref::<TokenRejected>().is_some() => {
+            bail!("{host} didn't accept that API token. Check it, or make a new one in your profile on {host}")
+        }
+        Err(error) => match error.downcast_ref::<ApiError>() {
+            Some(refused) => bail!("{host} answered {} when checking the API token", refused.status),
+            None => return Err(error),
+        },
+    }
+
+    storage::locked(|| {
+        storage::save(host, profile, &Credentials::api_token(token))?;
+        forget_pending(host, profile)
+    })
+}
+
+fn read_api_token(host: &str) -> Result<String> {
+    let token = if std::io::IsTerminal::is_terminal(&std::io::stdin()) {
+        rpassword::prompt_password(format!("Paste an API token from your profile on {host}: "))
+            .context("could not read the API token")?
+    } else {
+        let mut line = String::new();
+        std::io::stdin()
+            .lock()
+            .read_line(&mut line)
+            .context("could not read the API token from standard input")?;
+        line
+    };
+
+    match token.trim() {
+        "" => bail!(
+            "no API token given. Paste one, or pipe it in: `writebook instance add {host} --api-token < token.txt`"
+        ),
+        token => Ok(token.to_string()),
+    }
 }
