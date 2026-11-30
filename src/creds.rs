@@ -188,7 +188,7 @@ pub fn normalize_host(host: &str) -> String {
     host.trim().trim_end_matches('/').to_lowercase()
 }
 
-fn is_local(host: &str) -> bool {
+pub fn is_local(host: &str) -> bool {
     let name = host.trim_start_matches("http://").split(':').next().unwrap_or_default();
     matches!(name, "localhost" | "127.0.0.1") || host.trim_start_matches("http://").starts_with("[::1]")
 }
@@ -310,9 +310,10 @@ pub fn sign_in_again_command(host: &str) -> Option<String> {
     if GIVEN_TOKEN.get().is_some() {
         None
     } else {
-        inventory::profile_for(host)
-            .ok()
-            .map(|profile| inventory::sign_in_command(host, &profile))
+        match inventory::profile_for(host) {
+            Ok(profile) => Some(inventory::sign_in_command(host, &profile)),
+            Err(_) => Some(format!("writebook instance add {host}")),
+        }
     }
 }
 

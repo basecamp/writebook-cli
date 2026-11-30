@@ -197,6 +197,7 @@ fn takes_a_public_url_only_as_an_origin() {
         "mcp.example.com",
         "https://mcp.example.com/mcp",
         "ftp://mcp.example.com",
+        "http://mcp.example.com",
     ] {
         let output = support::writebook(
             &[
@@ -313,6 +314,13 @@ fn serves_each_http_caller_with_their_own_token() {
             .iter()
             .any(|it| it["event"] == "http_request" && it["status"] == 401 && it["method"] == "POST"),
         "{rest}"
+    );
+
+    assert!(
+        events
+            .iter()
+            .any(|it| it["event"] == "unencrypted_instance" && it["level"] == "WARN"),
+        "an instance on plain http gets a warning: {rest}"
     );
 
     for word in ["wb_at_alice", "wb_at_revoked", "127.0.0.1", "Handbook"] {
@@ -498,9 +506,10 @@ fn exchange(body: &str) -> support::Reply {
     } else if subject == "wb_at_revoked" || subject == "wb_at_checking_the_secret" {
         reply(400, r#"{"error":"invalid_grant"}"#)
     } else {
+        let expires_in = if subject == "wb_at_brief" { 10 } else { 300 };
         reply(
             200,
-            &json!({ "access_token": format!("{subject}_exchanged"), "issued_token_type": "urn:ietf:params:oauth:token-type:access_token", "token_type": "Bearer", "expires_in": 300, "scope": "read write" }).to_string(),
+            &json!({ "access_token": format!("{subject}_exchanged"), "issued_token_type": "urn:ietf:params:oauth:token-type:access_token", "token_type": "Bearer", "expires_in": expires_in, "scope": "read write" }).to_string(),
         )
     }
 }
@@ -579,7 +588,15 @@ fn exchanges_a_token_once_until_the_exchanged_one_runs_out() {
     let config = tempdir();
     let (mut child, _logs, endpoint) = serve(&server, &config, &[], &[]);
 
-    for token in ["wb_at_bob", "wb_at_bob", "wb_at_bob", "wb_at_revoked", "wb_at_revoked"] {
+    for token in [
+        "wb_at_bob",
+        "wb_at_bob",
+        "wb_at_bob",
+        "wb_at_revoked",
+        "wb_at_revoked",
+        "wb_at_brief",
+        "wb_at_brief",
+    ] {
         post(
             &endpoint,
             Some(token),
@@ -593,11 +610,15 @@ fn exchanges_a_token_once_until_the_exchanged_one_runs_out() {
         .filter(|it| it.path == "/oauth/tokens" && !it.body.contains("checking_the_secret"))
         .map(|it| it.body)
         .collect();
-    assert_eq!(exchanges.len(), 2, "{exchanges:?}");
+    assert_eq!(exchanges.len(), 4, "{exchanges:?}");
     assert!(exchanges[0].contains("subject_token=wb_at_bob"), "{exchanges:?}");
     assert!(
         exchanges[1].contains("subject_token=wb_at_revoked"),
         "a refused token is remembered too"
+    );
+    assert!(
+        exchanges[2..].iter().all(|it| it.contains("subject_token=wb_at_brief")),
+        "a token about to run out is exchanged again: {exchanges:?}"
     );
 
     child.kill().unwrap();

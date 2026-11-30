@@ -315,6 +315,55 @@ fn a_supplied_token_pushes_whatever_profile_is_picked() {
     assert!(stderr(&pushed).contains("index.md"), "{}", stderr(&pushed));
 }
 
+#[test]
+fn a_refusal_names_the_command_that_signs_the_profile_in_again() {
+    let server = Server::start(|request| match request.path.as_str() {
+        "/oauth/device_authorizations" => support::device_authorization(request),
+        "/oauth/tokens" => reply(
+            200,
+            r#"{"access_token":"wb_at_1","token_type":"Bearer","expires_in":3600,"refresh_token":"wb_rt_1","scope":"read write"}"#,
+        ),
+        "/books/4/manifest.json" => {
+            let mut refused = reply(403, "");
+            refused.headers.push((
+                "WWW-Authenticate",
+                r#"Bearer error="insufficient_scope", scope="read write""#.to_string(),
+            ));
+            refused
+        }
+        _ => reply(404, ""),
+    });
+    let config = tempdir();
+    let env = [("XDG_CONFIG_HOME", config.to_str().unwrap())];
+
+    writebook(&["instance", "add", &server.url], &env);
+    writebook(&["instance", "add", &server.url, "--code", "WXYZ-2345"], &env);
+    writebook(&["profile", "add", "editor"], &env);
+    let added = writebook(&["profile", "add", "editor", "--code", "WXYZ-2345"], &env);
+    assert!(added.status.success(), "{}", stderr(&added));
+
+    let checkout = tempdir().join("checkout");
+    let cloned = writebook(
+        &[
+            "--profile",
+            "editor",
+            "clone",
+            &format!("{}/4/handbook", server.url),
+            checkout.to_str().unwrap(),
+        ],
+        &env,
+    );
+    assert!(!cloned.status.success());
+    assert!(
+        stderr(&cloned).contains(&format!(
+            "Writebook says this sign-in can only read, so it can't change books. Sign in again with `writebook instance add {} --profile editor` and approve reading and changing books",
+            server.url.trim_start_matches("http://")
+        )),
+        "{}",
+        stderr(&cloned)
+    );
+}
+
 fn fake_writebook(scope: &'static str) -> Server {
     fake_writebook_renewing(scope, scope)
 }

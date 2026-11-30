@@ -43,9 +43,11 @@ pub fn run(read_only: bool) -> Result<()> {
 pub fn serve(instance: Option<&str>, read_only: bool, bind: &str, public_url: &str) -> Result<()> {
     let host = inventory::host(instance)?;
     creds::ensure_private_connection(&host)?;
-    let public_url = origin(public_url).context(
-        "--public-url takes the https address clients reach the server at, with no path, like https://mcp.example.com",
-    )?;
+    let public_url = origin(public_url)
+        .filter(|it| it.starts_with("https://") || creds::is_local(it))
+        .context(
+            "--public-url takes the https address clients reach the server at, with no path, like https://mcp.example.com",
+        )?;
     let secret = std::env::var(SECRET_VARIABLE)
         .ok()
         .filter(|it| !it.is_empty())

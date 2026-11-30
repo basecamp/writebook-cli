@@ -1,8 +1,4 @@
-//! Swaps the tokens MCP clients send, which Writebook issues for this server
-//! only, for short-lived Writebook API tokens (RFC 8693). The server never
-//! passes a client's own token on to Writebook.
-
-use anyhow::{Result, bail};
+use anyhow::{Context, Result, bail};
 use serde_json::Value;
 use sha2::Digest;
 use std::collections::HashMap;
@@ -56,11 +52,7 @@ impl Exchange {
         match (status, body["error"].as_str()) {
             (400, Some("invalid_grant")) => Ok(()),
             (401, _) => bail!(
-                "{} didn't accept WRITEBOOK_MCP_SECRET. Set it to the MCP_SERVER_SECRET your Writebook has",
-                self.writebook
-            ),
-            (_, Some("unsupported_grant_type")) => bail!(
-                "{} can't exchange tokens for an MCP server. Update it to a Writebook that can",
+                "{} didn't accept WRITEBOOK_MCP_SECRET. Check that your Writebook is up to date, that its MCP_SERVER_URL is set, and that its MCP_SERVER_SECRET is at least 32 characters and the same as WRITEBOOK_MCP_SECRET",
                 self.writebook
             ),
             _ => bail!(
@@ -70,6 +62,8 @@ impl Exchange {
         }
     }
 
+    /// A Writebook API token for the caller (RFC 8693). The caller's own token
+    /// only goes to the instance's /oauth/tokens.
     pub async fn for_api(&self, token: String) -> Exchanged {
         let digest: TokenDigest = sha2::Sha256::digest(token.as_bytes()).into();
 
@@ -84,9 +78,14 @@ impl Exchange {
             match answer {
                 Ok(Ok((200, body))) => match (body["access_token"].as_str(), body["expires_in"].as_u64()) {
                     (Some(issued), Some(expires_in)) => {
-                        let issued = ApiToken(issued.to_string());
-                        self.remember_issued(digest, issued.clone(), Duration::from_secs(expires_in));
-                        Exchanged::Token(issued)
+                        match Instant::now().checked_add(Duration::from_secs(expires_in)) {
+                            Some(until) => {
+                                let issued = ApiToken(issued.to_string());
+                                self.remember_issued(digest, issued.clone(), until);
+                                Exchanged::Token(issued)
+                            }
+                            None => Exchanged::Failed,
+                        }
                     }
                     _ => Exchanged::Failed,
                 },
@@ -108,7 +107,8 @@ impl Exchange {
                 ("client_secret", self.secret.as_str()),
                 ("subject_token", subject),
                 ("subject_token_type", ACCESS_TOKEN_TYPE),
-            ])?;
+            ])
+            .with_context(|| format!("could not reach {}", self.writebook))?;
 
         let status = response.status().as_u16();
         let body = response.body_mut().read_json().unwrap_or(Value::Null);
@@ -126,14 +126,14 @@ impl Exchange {
         }
     }
 
-    fn remember_issued(&self, digest: TokenDigest, token: ApiToken, lasts: Duration) {
+    fn remember_issued(&self, digest: TokenDigest, token: ApiToken, until: Instant) {
         let mut issued = self.issued.lock().unwrap_or_else(PoisonError::into_inner);
         let now = Instant::now();
         issued.retain(|_, (_, until)| *until > now);
         if issued.len() >= REMEMBERED {
             issued.clear();
         }
-        issued.insert(digest, (token, now + lasts));
+        issued.insert(digest, (token, until));
     }
 
     fn recently_refused(&self, digest: &TokenDigest) -> bool {
