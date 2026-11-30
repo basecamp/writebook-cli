@@ -419,27 +419,40 @@ fn points_mcp_clients_at_the_writebook_to_sign_in_with() {
     assert_eq!(anonymous.status().as_u16(), 401);
     assert_eq!(
         anonymous.headers().get("www-authenticate").unwrap().to_str().unwrap(),
-        format!(r#"Bearer resource_metadata="{base}/.well-known/oauth-protected-resource""#)
+        format!(r#"Bearer resource_metadata="{base}/.well-known/oauth-protected-resource/mcp""#)
     );
 
-    for path in [
-        "/.well-known/oauth-protected-resource",
-        "/.well-known/oauth-protected-resource/mcp",
+    for (path, resource) in [
+        ("/.well-known/oauth-protected-resource/mcp", endpoint.as_str()),
+        ("/.well-known/oauth-protected-resource", base),
     ] {
         let mut response = agent.get(&format!("{base}{path}")).call().unwrap();
         assert_eq!(response.status().as_u16(), 200, "{path}");
         let metadata: Value = serde_json::from_str(&response.body_mut().read_to_string().unwrap()).unwrap();
-        assert_eq!(metadata["resource"], json!(endpoint));
+        assert_eq!(metadata["resource"], json!(resource), "{path}");
         assert_eq!(metadata["authorization_servers"], json!([server.url]));
     }
 
     let mut behind_https = agent
-        .get(&format!("{base}/.well-known/oauth-protected-resource"))
+        .get(&format!("{base}/.well-known/oauth-protected-resource/mcp"))
         .header("X-Forwarded-Proto", "https")
         .call()
         .unwrap();
     let metadata: Value = serde_json::from_str(&behind_https.body_mut().read_to_string().unwrap()).unwrap();
     assert_eq!(metadata["resource"], json!(endpoint.replace("http://", "https://")));
+
+    let mut without_host = std::net::TcpStream::connect(base.trim_start_matches("http://")).unwrap();
+    std::io::Write::write_all(
+        &mut without_host,
+        b"GET /.well-known/oauth-protected-resource/mcp HTTP/1.0\r\n\r\n",
+    )
+    .unwrap();
+    let mut answer = String::new();
+    std::io::Read::read_to_string(&mut without_host, &mut answer).unwrap();
+    assert!(
+        answer.starts_with("HTTP/1.0 400"),
+        "a request with no Host gets no made-up address: {answer}"
+    );
 
     child.kill().unwrap();
     child.wait().unwrap();

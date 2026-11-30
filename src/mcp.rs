@@ -2,9 +2,9 @@
 //!
 //! On stdio it serves every instance in the inventory, with the person's own
 //! sign-ins, to an MCP client on the same machine. With --serve it serves one
-//! instance over HTTP, and every request has to include a Writebook token. The
-//! server sends that token only to that instance and uses no stored
-//! login, so a request without a token can't use anyone else's.
+//! instance over HTTP, and every request to /mcp has to include a Writebook
+//! token. The server sends that token only to that instance and uses no
+//! stored login, so a request without a token can't use anyone else's.
 
 mod log;
 mod tools;
@@ -97,20 +97,21 @@ async fn serve_http(host: String, read_only: bool, address: &str) -> Result<()> 
         .with_json_response(true);
     let service: StreamableHttpService<Writebook, NeverSessionManager> =
         StreamableHttpService::new(move || Ok(writebook.clone()), Default::default(), config);
-    let metadata = move |headers: axum::http::HeaderMap| {
-        let served = served.clone();
-        async move { resource_metadata(&headers, &served) }
-    };
+    let root = served.clone();
     let router = axum::Router::new()
         .route_service("/mcp", service)
         .route_layer(middleware::from_fn(require_token))
         .route(
             "/.well-known/oauth-protected-resource",
-            axum::routing::get(metadata.clone()),
+            axum::routing::get(
+                move |headers: axum::http::HeaderMap| async move { resource_metadata(&headers, "", &root) },
+            ),
         )
         .route(
             "/.well-known/oauth-protected-resource/mcp",
-            axum::routing::get(metadata),
+            axum::routing::get(move |headers: axum::http::HeaderMap| async move {
+                resource_metadata(&headers, "/mcp", &served)
+            }),
         )
         .layer(middleware::from_fn(log_request));
 
@@ -138,10 +139,10 @@ async fn require_token(request: Request, next: Next) -> Response {
         next.run(request).await
     } else {
         // https://www.rfc-editor.org/rfc/rfc9728#section-5.1
-        let challenge = format!(
-            r#"Bearer resource_metadata="{}/.well-known/oauth-protected-resource""#,
-            public_url(request.headers())
-        );
+        let challenge = match public_url(request.headers()) {
+            Some(url) => format!(r#"Bearer resource_metadata="{url}/.well-known/oauth-protected-resource/mcp""#),
+            None => "Bearer".to_string(),
+        };
 
         (
             StatusCode::UNAUTHORIZED,
@@ -152,29 +153,34 @@ async fn require_token(request: Request, next: Next) -> Response {
     }
 }
 
-fn resource_metadata(headers: &axum::http::HeaderMap, writebook: &str) -> Response {
-    let metadata = serde_json::json!({
-        "resource": format!("{}/mcp", public_url(headers)),
-        "resource_name": "Writebook",
-        "authorization_servers": [writebook],
-        "scopes_supported": ["read", "write"],
-        "bearer_methods_supported": ["header"],
-    });
+// The resource is the path the metadata was asked for under, so the bare
+// well-known path describes the server's root.
+// https://www.rfc-editor.org/rfc/rfc9728#section-3.3
+fn resource_metadata(headers: &axum::http::HeaderMap, path: &str, writebook: &str) -> Response {
+    match public_url(headers) {
+        Some(url) => {
+            let metadata = serde_json::json!({
+                "resource": format!("{url}{path}"),
+                "resource_name": "Writebook",
+                "authorization_servers": [writebook],
+                "scopes_supported": ["read", "write"],
+                "bearer_methods_supported": ["header"],
+            });
 
-    ([(header::CONTENT_TYPE, "application/json")], metadata.to_string()).into_response()
+            ([(header::CONTENT_TYPE, "application/json")], metadata.to_string()).into_response()
+        }
+        None => (StatusCode::BAD_REQUEST, "a Host header is required\n").into_response(),
+    }
 }
 
-fn public_url(headers: &axum::http::HeaderMap) -> String {
+fn public_url(headers: &axum::http::HeaderMap) -> Option<String> {
     let scheme = match headers.get("x-forwarded-proto").and_then(|it| it.to_str().ok()) {
         Some("https") => "https",
         _ => "http",
     };
-    let host = headers
-        .get(header::HOST)
-        .and_then(|it| it.to_str().ok())
-        .unwrap_or("localhost");
+    let host = headers.get(header::HOST)?.to_str().ok()?;
 
-    format!("{scheme}://{host}")
+    Some(format!("{scheme}://{host}"))
 }
 
 fn bearer(headers: &axum::http::HeaderMap) -> Option<String> {
