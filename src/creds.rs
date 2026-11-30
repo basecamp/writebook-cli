@@ -484,7 +484,7 @@ fn access_from(body: &Value) -> Access {
 
 fn request_device_authorization(host: &str, access: Access) -> Result<Value> {
     let scope = match access {
-        Access::Full => "read write",
+        Access::Full => "read write admin",
         Access::ReadOnly => "read",
     };
 

@@ -10,6 +10,7 @@ struct Workplace {
     invite: &'static str,
     can_administer: bool,
     failing: bool,
+    scope_too_narrow: bool,
     profile_email: String,
     wrong_password: bool,
 }
@@ -24,6 +25,7 @@ fn workplace(can_administer: bool) -> (Tui, Arc<Mutex<Workplace>>) {
         invite: "abc",
         can_administer,
         failing: false,
+        scope_too_narrow: false,
         profile_email: "me@example.com".to_string(),
         wrong_password: false,
     }));
@@ -36,6 +38,12 @@ fn workplace(can_administer: bool) -> (Tui, Arc<Mutex<Workplace>>) {
 
         if write && state.failing && request.path != "/users/1/profile.json" {
             reply(403, r#"{"error":"Only administrators can do that"}"#)
+        } else if write && state.scope_too_narrow && request.path != "/users/1/profile.json" {
+            let mut refused = reply(403, "");
+            refused
+                .headers
+                .push(("WWW-Authenticate", r#"Bearer error="insufficient_scope""#.to_string()));
+            refused
         } else {
             match (request.method.as_str(), request.path.as_str()) {
                 ("GET", "/books.json") => json(json!([{ "id": 1, "title": "Handbook", "editable": true }])),
@@ -313,6 +321,17 @@ fn a_server_error_on_a_change_shows_a_notice_and_keeps_the_list_as_it_was() {
     assert_eq!(state.people.len(), 3);
     assert_eq!(state.people[1].2, "member");
     assert_eq!(state.invite, "abc");
+}
+
+#[test]
+fn a_sign_in_without_the_admin_scope_says_to_sign_in_again() {
+    let (mut tui, state) = settings(true);
+    state.lock().unwrap().scope_too_narrow = true;
+
+    tui.press(KeyCode::Down);
+    tui.press(KeyCode::Right);
+    let screen = tui.wait_for("this sign-in can't do that");
+    assert!(row(&screen, "Kevin").ends_with("‹ member ›"), "{screen}");
 }
 
 #[test]

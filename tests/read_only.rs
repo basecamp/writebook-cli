@@ -64,7 +64,8 @@ fn signs_in_with_full_access_unless_asked() {
         .find(|it| it.path == "/oauth/device_authorizations")
         .unwrap();
     assert!(
-        authorization.body.contains("scope=read+write") || authorization.body.contains("scope=read%20write"),
+        authorization.body.contains("scope=read+write+admin")
+            || authorization.body.contains("scope=read%20write%20admin"),
         "{}",
         authorization.body
     );

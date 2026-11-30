@@ -77,6 +77,21 @@ impl std::fmt::Display for ApiError {
 
 impl std::error::Error for ApiError {}
 
+/// Writebook turned the request down because the sign-in's scope doesn't cover it.
+#[derive(Debug)]
+pub struct ScopeTooNarrow;
+
+impl std::fmt::Display for ScopeTooNarrow {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "Writebook says this sign-in can't do that. To manage people and settings, sign in again as an administrator with `writebook instance add <url>`"
+        )
+    }
+}
+
+impl std::error::Error for ScopeTooNarrow {}
+
 /// The site turned the token away.
 #[derive(Debug)]
 pub struct TokenRejected {
@@ -349,8 +364,20 @@ pub fn url_on(host: &str, path: &str) -> Result<String> {
 
 fn response_json(path: &str, mut response: Response) -> Result<Value> {
     let status = response.status().as_u16();
-    let text = response.body_mut().read_to_string();
+    let scope_too_narrow = response
+        .headers()
+        .get("www-authenticate")
+        .and_then(|it| it.to_str().ok())
+        .is_some_and(|it| it.contains("insufficient_scope"));
 
+    if status == 403 && scope_too_narrow {
+        Err(ScopeTooNarrow.into())
+    } else {
+        answer_json(path, status, response.body_mut().read_to_string())
+    }
+}
+
+fn answer_json(path: &str, status: u16, text: Result<String, ureq::Error>) -> Result<Value> {
     if (200..300).contains(&status) {
         let text = text.with_context(|| format!("could not read the answer to {path}"))?;
 
