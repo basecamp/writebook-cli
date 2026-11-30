@@ -108,6 +108,35 @@ server behind https, with the proxy passing on the original `Host` and sending
 `--public-url https://mcp.example.com`. Run it yourself, next to your
 Writebook: every request's token passes through it.
 
+Give the server a host of its own, like `mcp.example.com`, not a path on
+another site: MCP clients look for its sign-in details at the root of the host.
+`GET /up` answers 200 for health checks.
+
+With [kamal-proxy](https://github.com/basecamp/kamal-proxy), deploy it as is:
+kamal-proxy passes on the `Host`, sends `X-Forwarded-Proto` and checks `/up`.
+
+With Caddy:
+
+```
+mcp.example.com {
+  reverse_proxy 127.0.0.1:8080
+}
+```
+
+With Apache, which doesn't pass on the `Host` or send `X-Forwarded-Proto` by
+default:
+
+```apache
+<VirtualHost *:443>
+  ServerName mcp.example.com
+  # your TLS settings
+  ProxyPreserveHost On
+  RequestHeader set X-Forwarded-Proto "https"
+  ProxyPass        / http://127.0.0.1:8080/
+  ProxyPassReverse / http://127.0.0.1:8080/
+</VirtualHost>
+```
+
 To browse your books in the terminal, and add, delete, move and publish
 pages, run:
 

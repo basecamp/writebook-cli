@@ -111,6 +111,7 @@ async fn serve_http(host: String, read_only: bool, address: &str, public_url: Op
     let router = axum::Router::new()
         .route_service("/mcp", service)
         .route_layer(middleware::from_fn_with_state(gate, require_token))
+        .route("/up", axum::routing::get(|| async { "ok\n" }))
         .route(
             "/.well-known/oauth-protected-resource",
             axum::routing::get(

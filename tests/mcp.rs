@@ -447,6 +447,13 @@ fn points_mcp_clients_at_the_writebook_to_sign_in_with() {
     let metadata: Value = serde_json::from_str(&behind_https.body_mut().read_to_string().unwrap()).unwrap();
     assert_eq!(metadata["resource"], json!(endpoint.replace("http://", "https://")));
 
+    let up = agent.get(&format!("{base}/up")).call().unwrap();
+    assert_eq!(
+        up.status().as_u16(),
+        200,
+        "proxies like kamal-proxy check /up before sending traffic"
+    );
+
     let mut without_host = std::net::TcpStream::connect(base.trim_start_matches("http://")).unwrap();
     std::io::Write::write_all(
         &mut without_host,
