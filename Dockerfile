@@ -39,6 +39,6 @@ COPY --from=build /usr/local/bin/writebook /usr/local/bin/writebook
 
 USER writebook
 ENV WRITEBOOK_NO_KEYRING=1
-EXPOSE 8080
+EXPOSE 80
 ENTRYPOINT ["writebook"]
-CMD ["--help"]
+CMD ["mcp", "--serve", "0.0.0.0:80"]

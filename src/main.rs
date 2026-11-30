@@ -160,10 +160,10 @@ enum Command {
     #[usage(help_heading = "Agent commands")]
     Mcp {
         #[usage(help = "With --serve, the instance alias or URL to serve (defaults to the default instance)")]
-        #[usage(long)]
+        #[usage(long, env = "WRITEBOOK_MCP_INSTANCE")]
         instance: Option<String>,
         #[usage(help = "Serve only the tools that read")]
-        #[usage(long)]
+        #[usage(long, env = "WRITEBOOK_MCP_READ_ONLY")]
         read_only: bool,
         #[usage(help = "Serve over HTTP at this address, like 127.0.0.1:8080, instead of stdio")]
         #[usage(long)]
@@ -171,7 +171,7 @@ enum Command {
         #[usage(
             help = "With --serve, the address clients reach the server at, like https://mcp.example.com, when a proxy doesn't pass on the original Host"
         )]
-        #[usage(long)]
+        #[usage(long, env = "WRITEBOOK_MCP_PUBLIC_URL")]
         public_url: Option<String>,
     },
     #[usage(help = "Browse your instances' books in the terminal, and arrange their pages")]

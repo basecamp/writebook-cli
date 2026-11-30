@@ -33,6 +33,20 @@ mcp.example.com {
 
 Caddy passes on the `Host` and sends `X-Forwarded-Proto` by default.
 
+## ONCE
+
+ONCE can't pass arguments to a container, so the image serves MCP on port 80
+by default and reads its settings from environment variables:
+
+```sh
+once deploy ghcr.io/basecamp/writebook-cli --host mcp.example.com \
+  --env WRITEBOOK_MCP_INSTANCE=https://books.example.com
+```
+
+`WRITEBOOK_MCP_READ_ONLY=true` serves only the tools that read, and
+`WRITEBOOK_MCP_PUBLIC_URL` sets `--public-url`. ONCE puts the server behind
+kamal-proxy, which handles TLS and the headers.
+
 ## Apache
 
 Apache doesn't pass on the `Host` or send `X-Forwarded-Proto` by default. It

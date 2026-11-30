@@ -502,8 +502,9 @@ fn serve(
     flags: &[&str],
 ) -> (std::process::Child, BufReader<std::process::ChildStderr>, String) {
     let mut child = Command::new(env!("CARGO_BIN_EXE_writebook"))
-        .args(["mcp", "--instance", &server.url, "--serve", "127.0.0.1:0"])
+        .args(["mcp", "--serve", "127.0.0.1:0"])
         .args(flags)
+        .env("WRITEBOOK_MCP_INSTANCE", &server.url)
         .env_remove("WRITEBOOK_TOKEN")
         .env("XDG_CONFIG_HOME", config)
         .env("WRITEBOOK_NO_KEYRING", "1")
