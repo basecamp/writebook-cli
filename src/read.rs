@@ -54,7 +54,7 @@ fn cli_api_json(web: &Web, path: &str) -> Result<Option<Value>> {
     let page = web.get(path, "application/json")?;
 
     if page.status == 401 {
-        Err(TokenRejected { host: web.host.clone() }.into())
+        Err(TokenRejected::new(&web.host).into())
     } else if matches!(page.status, 404 | 406) {
         Ok(None)
     } else if !page.ok() {
@@ -68,7 +68,7 @@ fn json_endpoint(web: &Web, path: &str, query: &[(&str, &str)]) -> Result<Option
     let page = web.get_query(path, "application/json", query)?;
 
     if page.status == 401 {
-        Err(TokenRejected { host: web.host.clone() }.into())
+        Err(TokenRejected::new(&web.host).into())
     } else if matches!(page.status, 404 | 406) || (300..400).contains(&page.status) {
         Ok(None)
     } else if !page.ok() {

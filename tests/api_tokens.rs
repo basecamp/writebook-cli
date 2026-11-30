@@ -1,7 +1,3 @@
-//! Signing a profile in with an API token made in Writebook: read from
-//! standard input, checked before it's kept, read-only, and revoked when the
-//! profile goes.
-
 #![cfg(test)]
 
 mod support;
@@ -63,12 +59,14 @@ fn signs_in_with_an_api_token_from_standard_input() {
         (&true.into(), &true.into())
     );
 
-    writebook(&["book", "list", "--instance", &server.url], &env);
+    let before = server.requests().len();
+    let books = writebook(&["book", "list", "--instance", &server.url], &env);
+    assert!(books.status.success(), "{}", stderr(&books));
     assert!(
-        server
-            .requests()
+        server.requests()[before..]
             .iter()
-            .any(|it| it.path == "/books.json" && it.header("Authorization") == Some(&format!("Bearer {TOKEN}")))
+            .any(|it| it.path == "/books.json" && it.header("Authorization") == Some(&format!("Bearer {TOKEN}"))),
+        "book list sends the stored API token"
     );
     assert!(
         server
@@ -203,17 +201,76 @@ fn removing_the_instance_revokes_the_api_token() {
 
 #[test]
 fn an_api_token_doesnt_go_with_an_approval_code_or_read_only() {
-    for flag in [["--code", "WXYZ-2345"].as_slice(), ["--read-only"].as_slice()] {
-        let output = writebook(
-            &[
-                ["instance", "add", "https://books.example.com", "--api-token"].as_slice(),
-                flag,
-            ]
-            .concat(),
-            &[],
-        );
-        assert!(!output.status.success(), "{flag:?}");
+    let server = fake_writebook(Arc::default());
+
+    for (command, flag, conflict) in [
+        (
+            ["instance", "add", server.url.as_str()].as_slice(),
+            ["--code", "WXYZ-2345"].as_slice(),
+            "'--api-token' cannot be used with '--code'",
+        ),
+        (
+            ["instance", "add", server.url.as_str()].as_slice(),
+            ["--read-only"].as_slice(),
+            "'--read-only' cannot be used with '--api-token'",
+        ),
+        (
+            ["profile", "add", "reader"].as_slice(),
+            ["--code", "WXYZ-2345"].as_slice(),
+            "'--api-token' cannot be used with '--code'",
+        ),
+        (
+            ["profile", "add", "reader"].as_slice(),
+            ["--read-only"].as_slice(),
+            "'--read-only' cannot be used with '--api-token'",
+        ),
+    ] {
+        let output = writebook_with_input(&[command, &["--api-token"], flag].concat(), &[], TOKEN);
+
+        assert!(!output.status.success(), "{command:?} {flag:?}");
+        assert!(stderr(&output).contains(conflict), "{}", stderr(&output));
     }
+
+    assert!(server.requests().is_empty());
+}
+
+#[test]
+fn a_revoked_api_token_says_to_add_a_new_one_when_reading_too() {
+    let revoked = Arc::new(AtomicBool::new(false));
+    let server = fake_writebook(revoked.clone());
+    let config = tempdir();
+    let env = [("XDG_CONFIG_HOME", config.to_str().unwrap())];
+    writebook_with_input(&["instance", "add", &server.url, "--api-token"], &env, TOKEN);
+
+    revoked.store(true, Ordering::SeqCst);
+    let listed = writebook(&["book", "list", "--instance", &server.url], &env);
+
+    let alias = server.url.trim_start_matches("http://");
+    assert!(!listed.status.success());
+    assert!(
+        stderr(&listed).contains(&format!(
+            "Add a new one with `writebook instance add {alias} --api-token`"
+        )),
+        "{}",
+        stderr(&listed)
+    );
+}
+
+#[test]
+fn a_refusal_other_than_401_shows_the_status_and_not_what_the_server_said() {
+    let server = Server::start(|_| reply(403, &format!(r#"{{"error":"no access for {TOKEN}"}}"#)));
+    let config = tempdir();
+    let env = [("XDG_CONFIG_HOME", config.to_str().unwrap())];
+
+    let added = writebook_with_input(&["instance", "add", &server.url, "--api-token"], &env, TOKEN);
+
+    assert!(!added.status.success());
+    assert!(
+        stderr(&added).contains("answered 403 when checking the API token"),
+        "{}",
+        stderr(&added)
+    );
+    assert!(!stderr(&added).contains(TOKEN));
 }
 
 fn assert_token_not_kept(config: &std::path::Path) {

@@ -81,15 +81,21 @@ impl std::error::Error for ApiError {}
 #[derive(Debug)]
 pub struct TokenRejected {
     pub host: String,
+    advice: String,
+}
+
+impl TokenRejected {
+    pub fn new(host: &str) -> TokenRejected {
+        TokenRejected {
+            host: host.to_string(),
+            advice: creds::rejected_token_advice(host),
+        }
+    }
 }
 
 impl std::fmt::Display for TokenRejected {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(
-            f,
-            "{} did not accept the token — sign in again, or check WRITEBOOK_TOKEN",
-            self.host
-        )
+        write!(f, "{} did not accept the token. {}", self.host, self.advice)
     }
 }
 
@@ -325,10 +331,7 @@ impl Client {
             self.token = creds::renewed_access_token(&self.host)?;
             Ok(())
         } else {
-            Err(TokenRejected {
-                host: self.host.clone(),
-            }
-            .into())
+            Err(TokenRejected::new(&self.host).into())
         }
     }
 }

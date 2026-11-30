@@ -7,9 +7,6 @@
 //! script), `writebook instance add` splits the flow in two steps: it prints
 //! the link and remembers the pending sign-in, and running it again with
 //! `--code <code>` finishes it.
-//!
-//! A profile can also sign in with an API token made in Writebook, which
-//! needs no approval and only reads.
 
 use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
@@ -25,7 +22,7 @@ use super::{
     ensure_private_connection, error_description, now, post_token_request, request_device_authorization, revoke,
     someone_can_approve, storage, string_field,
 };
-use crate::api::{self, TokenRejected};
+use crate::api::{self, ApiError, TokenRejected};
 use crate::{config, fsutil, inventory};
 
 #[derive(Serialize, Deserialize, Clone)]
@@ -409,7 +406,10 @@ fn with_api_token(host: &str, profile: &str) -> Result<()> {
         Err(error) if error.downcast_ref::<TokenRejected>().is_some() => {
             bail!("{host} didn't accept that API token. Check it, or make a new one in your profile on {host}")
         }
-        Err(error) => return Err(error),
+        Err(error) => match error.downcast_ref::<ApiError>() {
+            Some(refused) => bail!("{host} answered {} when checking the API token", refused.status),
+            None => return Err(error),
+        },
     }
 
     storage::locked(|| {
@@ -418,13 +418,16 @@ fn with_api_token(host: &str, profile: &str) -> Result<()> {
     })
 }
 
-// Never a flag, so the token stays out of the shell's history and the process list.
 fn read_api_token(host: &str) -> Result<String> {
     let token = if std::io::IsTerminal::is_terminal(&std::io::stdin()) {
-        rpassword::prompt_password(format!("Paste an API token from your profile on {host}: "))?
+        rpassword::prompt_password(format!("Paste an API token from your profile on {host}: "))
+            .context("could not read the API token")?
     } else {
         let mut line = String::new();
-        std::io::stdin().lock().read_line(&mut line)?;
+        std::io::stdin()
+            .lock()
+            .read_line(&mut line)
+            .context("could not read the API token from standard input")?;
         line
     };
 

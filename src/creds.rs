@@ -46,7 +46,7 @@ pub struct Credentials {
     #[serde(default)]
     pub access: Access,
     #[serde(default)]
-    pub kind: Kind,
+    pub kind: SignInKind,
 }
 
 impl Credentials {
@@ -56,21 +56,19 @@ impl Credentials {
             refresh_token: String::new(),
             expires_at: u64::MAX,
             access: Access::ReadOnly,
-            kind: Kind::ApiToken,
+            kind: SignInKind::ApiToken,
         }
     }
 }
 
-/// How a profile signed in: through the browser, or with an API token pasted in.
 #[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Debug, Default)]
 #[serde(rename_all = "kebab-case")]
-pub enum Kind {
+pub enum SignInKind {
     #[default]
     Browser,
     ApiToken,
 }
 
-/// How to sign in a profile: approve it in a browser, or give it an API token.
 #[derive(Clone, Copy)]
 pub enum Method<'a> {
     Browser { code: Option<&'a str>, access: Access },
@@ -232,7 +230,7 @@ pub fn renewed_access_token(host: &str) -> Result<Token> {
 }
 
 fn refresh_or_sign_in_again(host: &str, profile: &str, credentials: &Credentials) -> Result<Token> {
-    if credentials.kind == Kind::ApiToken {
+    if credentials.kind == SignInKind::ApiToken {
         bail!(
             "{host} didn't accept the API token {profile} signs in with; it may have been revoked. \
              Add a new one with `{} --api-token`",
@@ -306,14 +304,33 @@ impl std::fmt::Display for RenewalFailed {
 
 impl std::error::Error for RenewalFailed {}
 
+pub fn rejected_token_advice(host: &str) -> String {
+    if GIVEN_TOKEN.get().is_some() {
+        "Check WRITEBOOK_TOKEN".to_string()
+    } else {
+        match inventory::profile_for(host) {
+            Ok(profile) => {
+                let command = inventory::sign_in_command(host, &profile);
+
+                match stored_kind(host, &profile) {
+                    Ok(Some(SignInKind::ApiToken)) => {
+                        format!("It may have been revoked. Add a new one with `{command} --api-token`")
+                    }
+                    _ => format!("Sign in again with `{command}`"),
+                }
+            }
+            Err(_) => format!("Sign in again with `writebook instance add {host}`"),
+        }
+    }
+}
+
 /// What the stored sign-in to this site as this profile may do, if there is
 /// one. It may have expired; it's renewed when used.
 pub fn stored_access(host: &str, profile: &str) -> Result<Option<Access>> {
     Ok(storage::load(host, profile)?.map(|it| it.access))
 }
 
-/// How the stored sign-in to this site as this profile was made, if there is one.
-pub fn stored_kind(host: &str, profile: &str) -> Result<Option<Kind>> {
+pub fn stored_kind(host: &str, profile: &str) -> Result<Option<SignInKind>> {
     Ok(storage::load(host, profile)?.map(|it| it.kind))
 }
 
@@ -338,7 +355,7 @@ pub fn ensure_can_write(host: &str) -> Result<()> {
         None => {
             let profile = inventory::profile_for(host)?;
 
-            if stored_kind(host, &profile)? == Some(Kind::ApiToken) {
+            if stored_kind(host, &profile)? == Some(SignInKind::ApiToken) {
                 bail!(
                     "you're signed in to {host} as {profile} with an API token, which can't change books. \
                      Sign in as a profile that can, like `writebook profile add editor`, and make it the default"
@@ -377,10 +394,9 @@ pub fn forget(host: &str, profile: &str) -> Result<()> {
 fn revoke(host: &str, credentials: &Credentials) -> Result<()> {
     ensure_private_connection(host)?;
 
-    // Writebooks from before 1.3 answer 200 to an API token here but keep it.
     let token = match credentials.kind {
-        Kind::Browser => credentials.refresh_token.as_str(),
-        Kind::ApiToken => credentials.access_token.as_str(),
+        SignInKind::Browser => credentials.refresh_token.as_str(),
+        SignInKind::ApiToken => credentials.access_token.as_str(),
     };
 
     let response = api::agent()
@@ -501,7 +517,7 @@ fn credentials_from(body: &Value) -> Result<Credentials> {
         refresh_token: string_field(body, "refresh_token")?,
         expires_at: now() + body["expires_in"].as_u64().unwrap_or(3600),
         access: access_from(body),
-        kind: Kind::Browser,
+        kind: SignInKind::Browser,
     })
 }
 

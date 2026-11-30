@@ -134,7 +134,7 @@ pub fn list(format: Format) -> Result<()> {
             profile: instance.default_profile.clone(),
             signed_in: access.is_some(),
             read_only: access == Some(creds::Access::ReadOnly),
-            api_token: kind == Some(creds::Kind::ApiToken),
+            api_token: kind == Some(creds::SignInKind::ApiToken),
         });
     }
 

@@ -20,7 +20,6 @@ pub fn writebook(args: &[&str], env: &[(&str, &str)]) -> Output {
     writebook_in(&std::env::current_dir().unwrap(), args, env)
 }
 
-/// Like writebook, with this given on standard input.
 pub fn writebook_with_input(args: &[&str], env: &[(&str, &str)], input: &str) -> Output {
     let (mut command, _config) = command_in(&std::env::current_dir().unwrap(), args, env);
     command.stdin(Stdio::piped());
