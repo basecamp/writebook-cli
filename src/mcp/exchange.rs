@@ -17,7 +17,7 @@ const REMEMBERED: usize = 10_000;
 type TokenDigest = [u8; 32];
 
 /// A Writebook API token the exchange handed out for one request's caller.
-#[derive(Clone)]
+#[derive(Clone, PartialEq)]
 pub struct ApiToken(pub String);
 
 pub enum Exchanged {
@@ -96,6 +96,13 @@ impl Exchange {
                 _ => Exchanged::Failed,
             }
         }
+    }
+
+    /// Writebook turned the token away, so the caller's next request is
+    /// exchanged again, and gets a 401 if Writebook refuses that too.
+    pub fn forget(&self, token: &ApiToken) {
+        let mut issued = self.issued.lock().unwrap_or_else(PoisonError::into_inner);
+        issued.retain(|_, (issued, _)| issued != token);
     }
 
     fn post(&self, subject: &str) -> Result<(u16, Value)> {

@@ -111,13 +111,13 @@ async fn serve_http(
         .await
         .with_context(|| format!("could not listen on {address}"))?;
     let gate = Gate {
-        exchange,
+        exchange: exchange.clone(),
         public_url,
         writebook: host.clone(),
     };
     let logged = host.clone();
     let writebook = Writebook {
-        origin: Origin::Served { host },
+        origin: Origin::Served { host, exchange },
         read_only,
     };
 
@@ -244,7 +244,7 @@ struct Writebook {
 #[derive(Clone)]
 enum Origin {
     Inventory,
-    Served { host: String },
+    Served { host: String, exchange: Exchange },
 }
 
 /// What a tool needs to talk to an instance as the caller.
@@ -302,7 +302,7 @@ impl ServerHandler for Writebook {
             Origin::Inventory => "Books on your Writebook instances. list_instances lists them, and every other tool \
                                   takes one as instance, or uses the default one."
                 .to_string(),
-            Origin::Served { host } => format!("Books on the Writebook at {host}."),
+            Origin::Served { host, .. } => format!("Books on the Writebook at {host}."),
         };
         let changes = if self.read_only {
             "Nothing here can change a book."
@@ -335,19 +335,18 @@ impl ServerHandler for Writebook {
         request: CallToolRequestParams,
         context: RequestContext<RoleServer>,
     ) -> Result<CallToolResponse, ErrorData> {
-        let served = match &self.origin {
-            Origin::Inventory => None,
-            Origin::Served { host } => match context
-                .extensions
-                .get::<Parts>()
-                .and_then(|parts| parts.extensions.get::<exchange::ApiToken>())
-            {
-                Some(token) => Some(Connection {
-                    host: host.clone(),
-                    caller_token: Some(token.0.clone()),
-                }),
-                None => return Ok(failure("a Writebook token is required").into()),
-            },
+        let api_token = context
+            .extensions
+            .get::<Parts>()
+            .and_then(|parts| parts.extensions.get::<exchange::ApiToken>())
+            .cloned();
+        let served = match (&self.origin, &api_token) {
+            (Origin::Inventory, _) => None,
+            (Origin::Served { host, .. }, Some(token)) => Some(Connection {
+                host: host.clone(),
+                caller_token: Some(token.0.clone()),
+            }),
+            (Origin::Served { .. }, None) => return Ok(failure("a Writebook token is required").into()),
         };
 
         let read_only = self.read_only;
@@ -369,7 +368,10 @@ impl ServerHandler for Writebook {
             )]),
             // The CLI's message for a rejected token tells you to sign in
             // again, which doesn't apply to a token sent over HTTP.
-            (Err(error), Origin::Served { host }) if error.downcast_ref::<api::TokenRejected>().is_some() => {
+            (Err(error), Origin::Served { host, exchange }) if error.downcast_ref::<api::TokenRejected>().is_some() => {
+                if let Some(token) = &api_token {
+                    exchange.forget(token);
+                }
                 failure(&format!("{host} did not accept your Writebook token"))
             }
             (Err(error), Origin::Served { .. }) => match error.downcast_ref::<api::ScopeTooNarrow>() {

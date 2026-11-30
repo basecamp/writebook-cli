@@ -14,6 +14,8 @@ use support::{Server, reply, tempdir};
 
 const SECRET: &str = "the secret the MCP server and Writebook share";
 
+static DISCONNECTED_ONCE_EXCHANGED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
 #[test]
 fn reads_and_changes_pages_on_stdio() {
     let server = fake_writebook();
@@ -332,6 +334,7 @@ fn fake_writebook() -> Server {
     Server::start(|request| match (request.method.as_str(), request.path.as_str()) {
         ("POST", "/oauth/tokens") => exchange(&request.body),
         _ if request.header("Authorization") == Some("Bearer wb_at_revoked") => reply(401, ""),
+        _ if request.header("Authorization") == Some("Bearer wb_at_disconnected_exchanged") => reply(401, ""),
         ("PATCH", _)
             if request
                 .header("Authorization")
@@ -503,7 +506,11 @@ fn exchange(body: &str) -> support::Reply {
         reply(401, r#"{"error":"invalid_client"}"#)
     } else if subject == "wb_at_broken" {
         reply(500, "")
-    } else if subject == "wb_at_revoked" || subject == "wb_at_checking_the_secret" {
+    } else if subject == "wb_at_revoked"
+        || subject == "wb_at_checking_the_secret"
+        || (subject == "wb_at_disconnected"
+            && DISCONNECTED_ONCE_EXCHANGED.swap(true, std::sync::atomic::Ordering::SeqCst))
+    {
         reply(400, r#"{"error":"invalid_grant"}"#)
     } else {
         let expires_in = if subject == "wb_at_brief" { 10 } else { 300 };
@@ -688,6 +695,27 @@ fn listens_where_the_environment_says() {
     assert!(!endpoint.contains(":8080/"), "{endpoint}");
     let up = ureq::get(&endpoint.replace("/mcp", "/up")).call().unwrap();
     assert_eq!(up.status().as_u16(), 200);
+
+    child.kill().unwrap();
+    child.wait().unwrap();
+}
+
+#[test]
+fn a_token_writebook_stops_accepting_gets_a_401_on_the_next_request() {
+    let server = fake_writebook();
+    let config = tempdir();
+    let (mut child, _logs, endpoint) = serve(&server, &config, &[], &[]);
+    let list_books = json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": { "name": "list_books", "arguments": {} } });
+
+    let (status, answer) = post(&endpoint, Some("wb_at_disconnected"), &list_books);
+    assert_eq!(status, 200, "{answer}");
+    assert!(answer.contains("did not accept your Writebook token"), "{answer}");
+
+    let (status, _) = post(&endpoint, Some("wb_at_disconnected"), &list_books);
+    assert_eq!(
+        status, 401,
+        "the exchanged token is forgotten, so the client is told to renew"
+    );
 
     child.kill().unwrap();
     child.wait().unwrap();
