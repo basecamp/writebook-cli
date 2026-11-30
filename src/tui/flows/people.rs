@@ -343,7 +343,10 @@ fn an_administrator_whose_sign_in_cant_manage_people_is_told_to_sign_in_again() 
     tui.press(KeyCode::Char('s'));
 
     let screen = tui.wait_for("This sign-in can't manage people");
-    assert!(screen.contains("Manage people and settings"), "{screen}");
+    assert!(
+        screen.contains("Use a WRITEBOOK_TOKEN that can manage people and settings"),
+        "{screen}"
+    );
     assert!(!screen.contains("‹"), "{screen}");
     assert!(!screen.contains("remove"), "{screen}");
 

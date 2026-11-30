@@ -160,7 +160,7 @@ enum Command {
     #[usage(help_heading = "Agent commands")]
     Mcp {
         #[usage(help = "Serve only the tools that read")]
-        #[usage(long, env = "WRITEBOOK_MCP_READ_ONLY")]
+        #[usage(long, global, env = "WRITEBOOK_MCP_READ_ONLY")]
         read_only: bool,
         #[usage(subcommand)]
         command: Option<McpCommand>,
@@ -184,9 +184,6 @@ enum McpCommand {
         #[usage(help = "The instance alias or URL to serve (defaults to the default instance)")]
         #[usage(long, env = "WRITEBOOK_MCP_INSTANCE")]
         instance: Option<String>,
-        #[usage(help = "Serve only the tools that read")]
-        #[usage(long, env = "WRITEBOOK_MCP_READ_ONLY")]
-        read_only: bool,
         #[usage(help = "The address to listen on")]
         #[usage(long, env = "WRITEBOOK_MCP_BIND", default = "127.0.0.1:8080")]
         bind: String,
@@ -467,7 +464,6 @@ fn run(cli: Cli) -> Result<()> {
             None => mcp::run(read_only),
             Some(McpCommand::Serve {
                 instance,
-                read_only,
                 bind,
                 public_url,
             }) => mcp::serve(instance.as_deref(), read_only, &bind, public_url.as_deref()),

@@ -169,7 +169,7 @@ impl SettingsPage {
             ..area
         };
         let invite_height = match (&people.join_url, self.showing_qr) {
-            (None, _) if people.sign_in_to_administer.is_some() => 6,
+            (None, _) if people.to_administer.is_some() => 6,
             (None, _) => 0,
             (Some(url), true) => 6 + views::qr_lines(url, &self.host).len() as u16,
             (Some(_), false) => 5,
@@ -181,13 +181,11 @@ impl SettingsPage {
         ])
         .areas(area);
 
-        if let Some(command) = &people.sign_in_to_administer {
+        if let Some(advice) = &people.to_administer {
             let lines = vec![
                 Line::from("This sign-in can't manage people").bold().centered(),
                 Line::default(),
-                Line::from(format!(
-                    "Sign in again with `{command}` and tick \"Manage people and settings\""
-                )),
+                Line::from(advice.clone()),
             ];
             let block = Block::bordered()
                 .border_type(BorderType::Rounded)

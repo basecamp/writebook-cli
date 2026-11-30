@@ -175,7 +175,7 @@ fn says_what_a_refused_change_lacks() {
     let refused = reader.call_failing("update_page", change.clone());
     assert!(
         refused.contains(
-            "can only read, so it can't change books. To change books, sign in again with `writebook instance add"
+            "Writebook says the token in WRITEBOOK_TOKEN can only read, so it can't change books. Use a token that has the access it needs"
         ),
         "{refused}"
     );
@@ -183,9 +183,7 @@ fn says_what_a_refused_change_lacks() {
     let mut unnamed = Mcp::start(&server, Some("wb_at_unnamed"));
     let refused = unnamed.call_failing("update_page", change);
     assert!(
-        refused.contains(
-            "Writebook says this sign-in wasn't given access to do that. Sign in again with `writebook instance add"
-        ),
+        refused.contains("Writebook says the token in WRITEBOOK_TOKEN wasn't given access to do that"),
         "{refused}"
     );
 }
@@ -612,18 +610,68 @@ fn tells_a_read_only_connection_to_reconnect_to_change_books() {
 }
 
 #[test]
-fn serves_only_the_tools_that_read_when_the_environment_says_so() {
+fn serves_only_the_tools_that_read_however_read_only_is_set() {
     let server = fake_writebook();
     let config = tempdir();
-    let (mut child, _logs, endpoint) = serve(&server, &config, &[], &[("WRITEBOOK_MCP_READ_ONLY", "true")]);
+    let ways: [(&[&str], &[(&str, &str)]); 3] = [
+        (
+            &["mcp", "serve", "--bind", "127.0.0.1:0"],
+            &[("WRITEBOOK_MCP_READ_ONLY", "true")],
+        ),
+        (&["mcp", "--read-only", "serve", "--bind", "127.0.0.1:0"], &[]),
+        (&["mcp", "serve", "--bind", "127.0.0.1:0", "--read-only"], &[]),
+    ];
 
-    let (_, tools) = post(
+    for (args, envs) in ways {
+        let (mut child, _logs, endpoint) = serve_with(&server.url, &config, args, envs);
+        let (_, tools) = post(
+            &endpoint,
+            Some("wb_at_alice"),
+            &json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/list" }),
+        );
+        assert!(tools.contains(r#""name":"read_page""#), "{args:?} {tools}");
+        assert!(!tools.contains(r#""name":"update_page""#), "{args:?} {tools}");
+
+        child.kill().unwrap();
+        child.wait().unwrap();
+    }
+}
+
+#[test]
+fn listens_where_the_environment_says() {
+    let server = fake_writebook();
+    let config = tempdir();
+    let (mut child, _logs, endpoint) = serve_with(
+        &server.url,
+        &config,
+        &["mcp", "serve"],
+        &[("WRITEBOOK_MCP_BIND", "127.0.0.1:0")],
+    );
+
+    assert!(endpoint.starts_with("http://127.0.0.1:"), "{endpoint}");
+    assert!(!endpoint.contains(":8080/"), "{endpoint}");
+    let up = ureq::get(&endpoint.replace("/mcp", "/up")).call().unwrap();
+    assert_eq!(up.status().as_u16(), 200);
+
+    child.kill().unwrap();
+    child.wait().unwrap();
+}
+
+#[test]
+fn answers_502_when_it_cant_check_a_token_with_writebook() {
+    let unreachable = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let instance = format!("http://{}", unreachable.local_addr().unwrap());
+    drop(unreachable);
+    let config = tempdir();
+    let (mut child, _logs, endpoint) = serve_with(&instance, &config, &["mcp", "serve", "--bind", "127.0.0.1:0"], &[]);
+
+    let (status, answer) = post(
         &endpoint,
         Some("wb_at_alice"),
         &json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/list" }),
     );
-    assert!(tools.contains(r#""name":"read_page""#), "{tools}");
-    assert!(!tools.contains(r#""name":"update_page""#), "{tools}");
+    assert_eq!(status, 502, "{answer}");
+    assert!(!answer.contains("read_page"), "{answer}");
 
     child.kill().unwrap();
     child.wait().unwrap();
@@ -665,14 +713,26 @@ fn serve(
     flags: &[&str],
     envs: &[(&str, &str)],
 ) -> (std::process::Child, BufReader<std::process::ChildStderr>, String) {
+    let args: Vec<&str> = ["mcp", "serve", "--bind", "127.0.0.1:0"]
+        .into_iter()
+        .chain(flags.iter().copied())
+        .collect();
+    serve_with(&server.url, config, &args, envs)
+}
+
+fn serve_with(
+    instance: &str,
+    config: &std::path::Path,
+    args: &[&str],
+    envs: &[(&str, &str)],
+) -> (std::process::Child, BufReader<std::process::ChildStderr>, String) {
     let mut child = Command::new(env!("CARGO_BIN_EXE_writebook"))
-        .args(["mcp", "serve", "--bind", "127.0.0.1:0"])
-        .args(flags)
+        .args(args)
         .env_remove("WRITEBOOK_TOKEN")
         .env_remove("WRITEBOOK_MCP_READ_ONLY")
         .env_remove("WRITEBOOK_MCP_BIND")
         .env_remove("WRITEBOOK_MCP_PUBLIC_URL")
-        .env("WRITEBOOK_MCP_INSTANCE", &server.url)
+        .env("WRITEBOOK_MCP_INSTANCE", instance)
         .envs(envs.iter().copied())
         .env("XDG_CONFIG_HOME", config)
         .env("WRITEBOOK_NO_KEYRING", "1")
@@ -687,7 +747,7 @@ fn serve(
     let serving: Value = serde_json::from_str(&serving).unwrap();
     assert_eq!(
         (&serving["event"], &serving["instance"], &serving["transport"]),
-        (&json!("serving"), &json!(server.url), &json!("http"))
+        (&json!("serving"), &json!(instance), &json!("http"))
     );
     let endpoint = serving["address"].as_str().unwrap().to_string();
 

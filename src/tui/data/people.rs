@@ -3,16 +3,16 @@ use serde::Deserialize;
 use serde_json::json;
 
 use super::{client, text};
-use crate::inventory;
+use crate::creds;
 
 /// The people with access to an instance, and the link that invites more.
 pub struct People {
     pub join_url: Option<String>,
     pub can_administer: bool,
     pub people: Vec<Person>,
-    /// For an administrator whose sign-in can't manage people: the command
-    /// that signs in again so it can.
-    pub sign_in_to_administer: Option<String>,
+    /// For an administrator whose sign-in can't manage people: what to do
+    /// so it can.
+    pub to_administer: Option<String>,
 }
 
 #[derive(Deserialize, Clone)]
@@ -36,9 +36,11 @@ pub fn people(host: &str) -> Result<People> {
         serde_json::from_value(value["users"].clone()).context("could not understand the list of people")?;
     let can_administer = value["can_administer"].as_bool().unwrap_or(false);
     let administrator = people.iter().any(|it| it.current && it.administrator());
-    let sign_in_to_administer = if administrator && !can_administer {
-        let profile = inventory::profile_for(host).unwrap_or_else(|_| "default".to_string());
-        Some(inventory::sign_in_command(host, &profile))
+    let to_administer = if administrator && !can_administer {
+        Some(match creds::sign_in_again_command(host) {
+            Some(command) => format!("Sign in again with `{command}` and tick \"Manage people and settings\""),
+            None => "Use a WRITEBOOK_TOKEN that can manage people and settings".to_string(),
+        })
     } else {
         None
     };
@@ -47,7 +49,7 @@ pub fn people(host: &str) -> Result<People> {
         join_url: text(&value, "join_url"),
         can_administer,
         people,
-        sign_in_to_administer,
+        to_administer,
     })
 }
 

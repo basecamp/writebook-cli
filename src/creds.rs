@@ -304,6 +304,18 @@ impl std::fmt::Display for RenewalFailed {
 
 impl std::error::Error for RenewalFailed {}
 
+/// The command that signs the current profile in again, unless the token
+/// came from WRITEBOOK_TOKEN, which signing in again wouldn't change.
+pub fn sign_in_again_command(host: &str) -> Option<String> {
+    if GIVEN_TOKEN.get().is_some() {
+        None
+    } else {
+        inventory::profile_for(host)
+            .ok()
+            .map(|profile| inventory::sign_in_command(host, &profile))
+    }
+}
+
 pub fn rejected_token_advice(host: &str) -> String {
     if GIVEN_TOKEN.get().is_some() {
         "Check WRITEBOOK_TOKEN".to_string()
@@ -485,7 +497,6 @@ fn access_from(body: &Value) -> Access {
 fn request_device_authorization(host: &str, access: Access) -> Result<Value> {
     let (status, body) = match access {
         Access::ReadOnly => post_device_authorization(host, "read")?,
-        // Writebooks from before the admin scope refuse it as an unknown scope.
         Access::Full => match post_device_authorization(host, "read write admin")? {
             (400, body) if body["error"] == "invalid_scope" => post_device_authorization(host, "read write")?,
             answer => answer,

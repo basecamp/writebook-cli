@@ -115,6 +115,9 @@ async fn serve_http(host: String, read_only: bool, address: &str, public_url: Op
         Some(format!("http://{}/mcp", listener.local_addr()?)),
         read_only,
     );
+    if logged.starts_with("http://") {
+        log::unencrypted_instance();
+    }
 
     // Allow any Host header. Host checks stop a web page from using a local
     // server's stored login, and this server doesn't store one.
@@ -437,11 +440,15 @@ impl ServerHandler for Writebook {
             (Err(error), Origin::Served { host }) if error.downcast_ref::<api::TokenRejected>().is_some() => {
                 failure(&format!("{host} did not accept your Writebook token"))
             }
-            (Err(error), Origin::Served { .. })
-                if error.downcast_ref::<api::ScopeTooNarrow>().is_some_and(|it| it.missing == api::MissingScope::Write) =>
-            {
-                failure("Writebook says this connection can only read. Reconnect the app and choose \"Read and change books\"")
-            }
+            (Err(error), Origin::Served { .. }) => match error.downcast_ref::<api::ScopeTooNarrow>() {
+                Some(refusal) if refusal.missing == api::MissingScope::Write => failure(
+                    "Writebook says this connection can only read. Reconnect the app and choose \"Read and change books\"",
+                ),
+                Some(_) => failure(
+                    "Writebook says this connection doesn't have the access to do that. Reconnect the app and approve the access it needs",
+                ),
+                None => failure(&format!("{error:#}")),
+            },
             (Err(error), _) => failure(&format!("{error:#}")),
         }
         .into())
