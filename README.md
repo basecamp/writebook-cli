@@ -102,8 +102,8 @@ Or run it with Docker:
 docker run -p 8080:8080 ghcr.io/basecamp/writebook-cli mcp serve --instance https://books.example.com --bind 0.0.0.0:8080
 ```
 
-To put it behind a proxy or run it with ONCE, see
-[doc/mcp-server.md](doc/mcp-server.md).
+[doc/mcp-server.md](doc/mcp-server.md) explains how to run it with ONCE or
+behind a proxy.
 
 To browse your books in the terminal, and add, delete, move and publish
 pages, run:

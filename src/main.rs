@@ -178,7 +178,7 @@ enum Command {
 #[derive(Subcommands)]
 enum McpCommand {
     #[usage(
-        help = "Give anyone's agent access to one instance over HTTP at /mcp, using their own login: every request to /mcp has to include a Writebook token as a Bearer header, and agents that sign in with OAuth are sent to the instance. It serves plain HTTP, so put it behind https unless it only listens on this machine"
+        help = "Serve one instance over HTTP at /mcp. Each request to /mcp must include the caller's Writebook token as a Bearer header. Agents that sign in with OAuth are sent to the instance to sign in. The server uses plain HTTP, so put it behind https unless it only listens on this computer"
     )]
     Serve {
         #[usage(help = "The instance alias or URL to serve (defaults to the default instance)")]
