@@ -453,7 +453,7 @@ fn points_mcp_clients_at_the_writebook_to_sign_in_with() {
     std::io::Read::read_to_string(&mut without_host, &mut answer).unwrap();
     assert!(
         answer.starts_with("HTTP/1.0 400"),
-        "a request with no Host gets no made-up address: {answer}"
+        "a request with no Host gets no made-up address"
     );
 
     child.kill().unwrap();
