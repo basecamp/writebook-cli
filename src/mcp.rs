@@ -1,7 +1,7 @@
 //! `writebook mcp`: Writebook books as MCP tools.
 //!
 //! On stdio it serves every instance in the inventory, with the person's own
-//! sign-ins, to an MCP client on the same machine. With --serve it serves one
+//! sign-ins, to an MCP client on the same machine. `mcp serve` serves one
 //! instance over HTTP, and every request to /mcp has to include a Writebook
 //! token. The server sends that token only to that instance and uses no
 //! stored login, so a request without a token can't use anyone else's.
@@ -32,41 +32,41 @@ use crate::{api, creds};
 
 const ACCEPTED_FOR: std::time::Duration = std::time::Duration::from_secs(60);
 
-pub fn run(instance: Option<&str>, read_only: bool, serve: Option<&str>, public_url: Option<&str>) -> Result<()> {
+pub fn run(read_only: bool) -> Result<()> {
     let runtime = tokio::runtime::Builder::new_multi_thread().enable_all().build()?;
     log::start();
 
-    match serve {
-        None if instance.is_some() => {
-            bail!("--instance only goes with --serve: on stdio, every instance you added is served")
-        }
-        None if public_url.is_some() => bail!("--public-url only goes with --serve"),
-        None => runtime.block_on(serve_stdio(read_only)),
-        Some(address) => {
-            let host = inventory::host(instance)?;
-            creds::ensure_private_connection(&host)?;
-            let public_url = public_url.map(origin).transpose()?;
-            runtime.block_on(serve_http(host, read_only, address, public_url))
-        }
-    }
+    runtime.block_on(serve_stdio(read_only))
 }
 
-fn origin(url: &str) -> Result<String> {
-    let parsed = url::Url::parse(url).ok().filter(|it| {
-        matches!(it.scheme(), "http" | "https")
-            && it.host().is_some()
-            && it.path() == "/"
-            && it.query().is_none()
-            && it.fragment().is_none()
-            && it.username().is_empty()
-    });
+pub fn serve(instance: Option<&str>, read_only: bool, bind: &str, public_url: Option<&str>) -> Result<()> {
+    let host = inventory::host(instance)?;
+    creds::ensure_private_connection(&host)?;
+    let public_url = match public_url {
+        Some(url) => Some(origin(url).context(
+            "--public-url takes the address clients reach the server at, with no path, like https://mcp.example.com",
+        )?),
+        None => None,
+    };
 
-    match parsed {
-        Some(parsed) => Ok(parsed.origin().ascii_serialization()),
-        None => bail!(
-            "--public-url takes the address clients reach the server at, with no path, like https://mcp.example.com"
-        ),
-    }
+    let runtime = tokio::runtime::Builder::new_multi_thread().enable_all().build()?;
+    log::start();
+
+    runtime.block_on(serve_http(host, read_only, bind, public_url))
+}
+
+fn origin(url: &str) -> Option<String> {
+    url::Url::parse(url)
+        .ok()
+        .filter(|it| {
+            matches!(it.scheme(), "http" | "https")
+                && it.host().is_some()
+                && it.path() == "/"
+                && it.query().is_none()
+                && it.fragment().is_none()
+                && it.username().is_empty()
+        })
+        .map(|it| it.origin().ascii_serialization())
 }
 
 async fn serve_stdio(read_only: bool) -> Result<()> {
@@ -170,18 +170,22 @@ async fn require_token(
 ) -> Response {
     match bearer(request.headers()) {
         None => gate.challenge(request.headers(), None, "a Writebook token is required\n"),
-        Some(token) => {
-            if gate.rejects(token).await {
-                gate.challenge(
-                    request.headers(),
-                    Some("invalid_token"),
-                    "Writebook did not accept this token\n",
-                )
-            } else {
-                next.run(request).await
-            }
-        }
+        Some(token) => match gate.check(token).await {
+            Check::Accepted => next.run(request).await,
+            Check::Rejected => gate.challenge(
+                request.headers(),
+                Some("invalid_token"),
+                "Writebook did not accept this token\n",
+            ),
+            Check::Failed => (StatusCode::BAD_GATEWAY, "could not check the token with Writebook\n").into_response(),
+        },
     }
+}
+
+enum Check {
+    Accepted,
+    Rejected,
+    Failed,
 }
 
 #[derive(Clone)]
@@ -192,11 +196,11 @@ struct Gate {
 }
 
 impl Gate {
-    async fn rejects(&self, token: String) -> bool {
+    async fn check(&self, token: String) -> Check {
         let digest: [u8; 32] = sha2::Sha256::digest(token.as_bytes()).into();
 
         if self.recently_accepted(&digest) {
-            false
+            Check::Accepted
         } else {
             let writebook = self.writebook.clone();
             let answer = tokio::task::spawn_blocking(move || {
@@ -210,12 +214,12 @@ impl Gate {
             .await;
 
             match answer {
-                Ok(Ok(401)) => true,
+                Ok(Ok(401)) => Check::Rejected,
                 Ok(Ok(status)) if (200..300).contains(&status) => {
                     self.remember(digest);
-                    false
+                    Check::Accepted
                 }
-                _ => false,
+                _ => Check::Failed,
             }
         }
     }
@@ -281,7 +285,7 @@ impl Gate {
                 };
                 let host = headers.get(header::HOST)?.to_str().ok()?;
 
-                Some(format!("{scheme}://{host}"))
+                origin(&format!("{scheme}://{host}"))
             }
         }
     }

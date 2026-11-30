@@ -173,26 +173,25 @@ fn says_what_a_refused_change_lacks() {
 
     let mut reader = Mcp::start(&server, Some("wb_at_reader"));
     let refused = reader.call_failing("update_page", change.clone());
-    assert!(refused.contains("can only read, so it can't change books"), "{refused}");
+    assert!(
+        refused.contains(
+            "can only read, so it can't change books. To change books, sign in again with `writebook instance add"
+        ),
+        "{refused}"
+    );
 
     let mut unnamed = Mcp::start(&server, Some("wb_at_unnamed"));
     let refused = unnamed.call_failing("update_page", change);
     assert!(
-        refused.ends_with("Writebook says this sign-in can't do that"),
+        refused.contains(
+            "Writebook says this sign-in wasn't given access to do that. Sign in again with `writebook instance add"
+        ),
         "{refused}"
     );
 }
 
 #[test]
-fn takes_a_public_url_only_with_serve_and_only_as_an_origin() {
-    let without_serve = support::writebook(&["mcp", "--public-url", "https://mcp.example.com"], &[]);
-    assert!(!without_serve.status.success());
-    assert!(
-        support::stderr(&without_serve).contains("--public-url only goes with --serve"),
-        "{}",
-        support::stderr(&without_serve)
-    );
-
+fn takes_a_public_url_only_as_an_origin() {
     for url in [
         "mcp.example.com",
         "https://mcp.example.com/mcp",
@@ -201,9 +200,10 @@ fn takes_a_public_url_only_with_serve_and_only_as_an_origin() {
         let output = support::writebook(
             &[
                 "mcp",
+                "serve",
                 "--instance",
                 "https://books.example.com",
-                "--serve",
+                "--bind",
                 "127.0.0.1:0",
                 "--public-url",
                 url,
@@ -393,6 +393,10 @@ impl Mcp {
         command
             .args(["mcp"])
             .env_remove("WRITEBOOK_TOKEN")
+            .env_remove("WRITEBOOK_MCP_INSTANCE")
+            .env_remove("WRITEBOOK_MCP_READ_ONLY")
+            .env_remove("WRITEBOOK_MCP_BIND")
+            .env_remove("WRITEBOOK_MCP_PUBLIC_URL")
             .env("XDG_CONFIG_HOME", &config);
 
         if let Some(token) = token {
@@ -534,6 +538,30 @@ fn points_mcp_clients_at_the_writebook_to_sign_in_with() {
         "a request with no Host gets no made-up address"
     );
 
+    for (token, challenge) in [
+        (None, "Bearer"),
+        (Some("wb_at_revoked"), r#"Bearer error="invalid_token""#),
+    ] {
+        let authorization = token
+            .map(|it| format!("Authorization: Bearer {it}\r\n"))
+            .unwrap_or_default();
+        let mut without_host = std::net::TcpStream::connect(base.trim_start_matches("http://")).unwrap();
+        std::io::Write::write_all(
+            &mut without_host,
+            format!("POST /mcp HTTP/1.0\r\n{authorization}Content-Length: 0\r\n\r\n").as_bytes(),
+        )
+        .unwrap();
+        let mut answer = String::new();
+        std::io::Read::read_to_string(&mut without_host, &mut answer).unwrap();
+        assert!(answer.starts_with("HTTP/1.0 401"), "{answer}");
+        assert!(
+            answer
+                .to_lowercase()
+                .contains(&format!("www-authenticate: {}\r\n", challenge.to_lowercase())),
+            "{answer}"
+        );
+    }
+
     child.kill().unwrap();
     child.wait().unwrap();
 }
@@ -638,11 +666,14 @@ fn serve(
     envs: &[(&str, &str)],
 ) -> (std::process::Child, BufReader<std::process::ChildStderr>, String) {
     let mut child = Command::new(env!("CARGO_BIN_EXE_writebook"))
-        .args(["mcp", "--serve", "127.0.0.1:0"])
+        .args(["mcp", "serve", "--bind", "127.0.0.1:0"])
         .args(flags)
-        .envs(envs.iter().copied())
-        .env("WRITEBOOK_MCP_INSTANCE", &server.url)
         .env_remove("WRITEBOOK_TOKEN")
+        .env_remove("WRITEBOOK_MCP_READ_ONLY")
+        .env_remove("WRITEBOOK_MCP_BIND")
+        .env_remove("WRITEBOOK_MCP_PUBLIC_URL")
+        .env("WRITEBOOK_MCP_INSTANCE", &server.url)
+        .envs(envs.iter().copied())
         .env("XDG_CONFIG_HOME", config)
         .env("WRITEBOOK_NO_KEYRING", "1")
         .stdin(Stdio::null())

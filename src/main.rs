@@ -155,24 +155,15 @@ enum Command {
     #[usage(help_heading = "Setup commands")]
     Upgrade,
     #[usage(
-        help = "Let agents read and edit books on every instance you added, through MCP: `claude mcp add writebook -- writebook mcp`. With --serve it gives anyone's agent access to one instance over HTTP at /mcp, using their own login: every request has to include a Writebook token as a Bearer header. It serves plain HTTP, so put it behind https unless it only listens on this machine"
+        help = "Let agents read and edit books on every instance you added, through MCP: `claude mcp add writebook -- writebook mcp`"
     )]
     #[usage(help_heading = "Agent commands")]
     Mcp {
-        #[usage(help = "With --serve, the instance alias or URL to serve (defaults to the default instance)")]
-        #[usage(long, env = "WRITEBOOK_MCP_INSTANCE")]
-        instance: Option<String>,
         #[usage(help = "Serve only the tools that read")]
         #[usage(long, env = "WRITEBOOK_MCP_READ_ONLY")]
         read_only: bool,
-        #[usage(help = "Serve over HTTP at this address, like 127.0.0.1:8080, instead of stdio")]
-        #[usage(long)]
-        serve: Option<String>,
-        #[usage(
-            help = "With --serve, the address clients reach the server at, like https://mcp.example.com, when a proxy doesn't pass on the original Host"
-        )]
-        #[usage(long, env = "WRITEBOOK_MCP_PUBLIC_URL")]
-        public_url: Option<String>,
+        #[usage(subcommand)]
+        command: Option<McpCommand>,
     },
     #[usage(help = "Browse your instances' books in the terminal, and arrange their pages")]
     Tui,
@@ -181,6 +172,29 @@ enum Command {
     Skill {
         #[usage(subcommand)]
         command: SkillCommand,
+    },
+}
+
+#[derive(Subcommands)]
+enum McpCommand {
+    #[usage(
+        help = "Give anyone's agent access to one instance over HTTP at /mcp, using their own login: every request to /mcp has to include a Writebook token as a Bearer header, and agents that sign in with OAuth are sent to the instance. It serves plain HTTP, so put it behind https unless it only listens on this machine"
+    )]
+    Serve {
+        #[usage(help = "The instance alias or URL to serve (defaults to the default instance)")]
+        #[usage(long, env = "WRITEBOOK_MCP_INSTANCE")]
+        instance: Option<String>,
+        #[usage(help = "Serve only the tools that read")]
+        #[usage(long, env = "WRITEBOOK_MCP_READ_ONLY")]
+        read_only: bool,
+        #[usage(help = "The address to listen on")]
+        #[usage(long, env = "WRITEBOOK_MCP_BIND", default = "127.0.0.1:8080")]
+        bind: String,
+        #[usage(
+            help = "The address clients reach the server at, like https://mcp.example.com, when a proxy doesn't pass on the original Host"
+        )]
+        #[usage(long, env = "WRITEBOOK_MCP_PUBLIC_URL")]
+        public_url: Option<String>,
     },
 }
 
@@ -449,12 +463,15 @@ fn run(cli: Cli) -> Result<()> {
             instance.as_deref(),
             Format::from_flags(json, markdown, jq)?,
         ),
-        Command::Mcp {
-            instance,
-            read_only,
-            serve,
-            public_url,
-        } => mcp::run(instance.as_deref(), read_only, serve.as_deref(), public_url.as_deref()),
+        Command::Mcp { read_only, command } => match command {
+            None => mcp::run(read_only),
+            Some(McpCommand::Serve {
+                instance,
+                read_only,
+                bind,
+                public_url,
+            }) => mcp::serve(instance.as_deref(), read_only, &bind, public_url.as_deref()),
+        },
         Command::Tui => tui::run(),
         Command::Setup => setup::run(),
         Command::Skill { command } => match command {

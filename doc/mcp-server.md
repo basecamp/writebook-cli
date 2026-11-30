@@ -1,6 +1,6 @@
 # Running the MCP server behind a proxy
 
-`writebook mcp --serve` speaks plain HTTP, so put it behind a proxy that ends
+`writebook mcp serve` speaks plain HTTP, so put it behind a proxy that ends
 TLS. MCP clients sign in with OAuth: the server points them at your Writebook,
 and builds the addresses it gives them from the request. So the proxy must:
 

@@ -4,7 +4,7 @@
 # The writebook CLI, mainly for serving a Writebook to MCP clients:
 #
 #   docker run -p 8080:8080 ghcr.io/basecamp/writebook-cli \
-#     mcp --instance https://books.example.com --serve 0.0.0.0:8080
+#     mcp serve --instance https://books.example.com --bind 0.0.0.0:8080
 
 ARG RUST_VERSION=1.99
 FROM docker.io/library/rust:${RUST_VERSION}-slim-trixie AS build
@@ -41,4 +41,4 @@ USER writebook
 ENV WRITEBOOK_NO_KEYRING=1
 EXPOSE 80
 ENTRYPOINT ["writebook"]
-CMD ["mcp", "--serve", "0.0.0.0:80"]
+CMD ["mcp", "serve", "--bind", "0.0.0.0:80"]

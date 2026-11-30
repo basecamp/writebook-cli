@@ -5,7 +5,7 @@ use anyhow::{Context, Result, bail};
 use serde_json::Value;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use crate::creds;
+use crate::{creds, inventory};
 
 const USER_AGENT: &str = concat!("writebook-cli/", env!("CARGO_PKG_VERSION"));
 const DOWNLOAD_LIMIT: u64 = 512 * 1024 * 1024;
@@ -80,6 +80,7 @@ impl std::error::Error for ApiError {}
 #[derive(Debug)]
 pub struct ScopeTooNarrow {
     pub missing: MissingScope,
+    sign_in: String,
 }
 
 #[derive(Debug, PartialEq)]
@@ -102,13 +103,21 @@ impl MissingScope {
 
 impl std::fmt::Display for ScopeTooNarrow {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let sign_in = &self.sign_in;
+
         match self.missing {
-            MissingScope::Write => write!(f, "Writebook says this sign-in can only read, so it can't change books"),
+            MissingScope::Write => write!(
+                f,
+                "Writebook says this sign-in can only read, so it can't change books. To change books, sign in again with `{sign_in}` and approve reading and changing books"
+            ),
             MissingScope::Admin => write!(
                 f,
-                "Writebook says this sign-in can't manage people and settings. Sign in again with `writebook instance add <url>` and tick \"Manage people and settings\""
+                "Writebook says this sign-in can't manage people and settings. Sign in again with `{sign_in}` and tick \"Manage people and settings\""
             ),
-            MissingScope::Unnamed => write!(f, "Writebook says this sign-in can't do that"),
+            MissingScope::Unnamed => write!(
+                f,
+                "Writebook says this sign-in wasn't given access to do that. Sign in again with `{sign_in}` and approve the access it needs"
+            ),
         }
     }
 }
@@ -244,7 +253,7 @@ impl Client {
 
     fn request(&mut self, path: &str, request: Request) -> Result<Value> {
         let response = self.send_renewing(|client| client.send(path, &request))?;
-        response_json(path, response)
+        response_json(&self.host, path, response)
     }
 
     fn multipart(&mut self, path: &str, method: MultipartMethod, parts: &[Part]) -> Result<Value> {
@@ -253,7 +262,7 @@ impl Client {
         let content_type = format!("multipart/form-data; boundary={boundary}");
 
         let response = self.send_renewing(|client| client.send_multipart(path, method, &content_type, &body))?;
-        response_json(path, response)
+        response_json(&self.host, path, response)
     }
 
     fn send_renewing(&mut self, send: impl Fn(&Client) -> Result<Response>) -> Result<Response> {
@@ -384,7 +393,7 @@ pub fn url_on(host: &str, path: &str) -> Result<String> {
     }
 }
 
-fn response_json(path: &str, mut response: Response) -> Result<Value> {
+fn response_json(host: &str, path: &str, mut response: Response) -> Result<Value> {
     let status = response.status().as_u16();
     let challenge = response
         .headers()
@@ -394,8 +403,10 @@ fn response_json(path: &str, mut response: Response) -> Result<Value> {
         .map(str::to_string);
 
     if let (403, Some(challenge)) = (status, challenge) {
+        let profile = inventory::profile_for(host).unwrap_or_else(|_| "default".to_string());
         Err(ScopeTooNarrow {
             missing: MissingScope::from_challenge(&challenge),
+            sign_in: inventory::sign_in_command(host, &profile),
         }
         .into())
     } else {

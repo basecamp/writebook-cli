@@ -506,8 +506,16 @@ fn post_device_authorization(host: &str, scope: &str) -> Result<(u16, Value)> {
         .with_context(|| format!("could not reach {host}"))?;
 
     let status = response.status().as_u16();
-    let body = response.body_mut().read_json().unwrap_or(Value::Null);
-    Ok((status, body))
+
+    if status == 200 {
+        let body = response
+            .body_mut()
+            .read_json()
+            .with_context(|| format!("{host} sent a device sign-in answer the CLI can't read"))?;
+        Ok((status, body))
+    } else {
+        Ok((status, response.body_mut().read_json().unwrap_or(Value::Null)))
+    }
 }
 
 fn post_token_request(host: &str, form: &[(&str, &str)]) -> Result<(u16, Value)> {

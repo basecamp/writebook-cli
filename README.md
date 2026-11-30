@@ -96,13 +96,13 @@ It can also be used as a server to give anyone's agent access to a Writebook
 instance using their own logins:
 
 ```sh
-writebook mcp --instance https://books.example.com --serve 127.0.0.1:8080
+writebook mcp serve --instance https://books.example.com
 ```
 
 Or run it with Docker:
 
 ```sh
-docker run -p 8080:8080 ghcr.io/basecamp/writebook-cli mcp --instance https://books.example.com --serve 0.0.0.0:8080
+docker run -p 8080:8080 ghcr.io/basecamp/writebook-cli mcp serve --instance https://books.example.com --bind 0.0.0.0:8080
 ```
 
 Agents that sign in with OAuth are sent to your Writebook to sign in. Put the
