@@ -133,13 +133,11 @@ async fn log_request(request: Request, next: Next) -> Response {
     response
 }
 
-// A request without a token is pointed at the resource metadata, which names
-// the Writebook to sign in with (RFC 9728), so an MCP client can sign the
-// person in there.
 async fn require_token(request: Request, next: Next) -> Response {
     if bearer(request.headers()).is_some() {
         next.run(request).await
     } else {
+        // https://www.rfc-editor.org/rfc/rfc9728#section-5.1
         let challenge = format!(
             r#"Bearer resource_metadata="{}/.well-known/oauth-protected-resource""#,
             public_url(request.headers())
@@ -166,7 +164,6 @@ fn resource_metadata(headers: &axum::http::HeaderMap, writebook: &str) -> Respon
     ([(header::CONTENT_TYPE, "application/json")], metadata.to_string()).into_response()
 }
 
-// Behind a proxy that ends https, like ONCE's, X-Forwarded-Proto says so.
 fn public_url(headers: &axum::http::HeaderMap) -> String {
     let scheme = match headers.get("x-forwarded-proto").and_then(|it| it.to_str().ok()) {
         Some("https") => "https",

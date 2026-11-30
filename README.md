@@ -102,6 +102,9 @@ Or run it with Docker:
 docker run -p 8080:8080 ghcr.io/basecamp/writebook-cli mcp --instance https://books.example.com --serve 0.0.0.0:8080
 ```
 
+Agents that sign in with OAuth are sent to your Writebook to sign in. Put the
+server behind https, with the proxy sending `X-Forwarded-Proto: https`.
+
 To browse your books in the terminal, and add, delete, move and publish
 pages, run:
 
