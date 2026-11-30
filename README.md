@@ -26,9 +26,6 @@ Sign in to your Writebook. The CLI prints a link to approve in the browser:
 writebook instance add https://books.example.com
 ```
 
-To manage people and settings from `writebook tui`, an administrator ticks
-"Manage people and settings" when approving.
-
 Add `--read-only` if this device only needs to read books. To sign in without
 approving anything, use an API token from your Writebook profile instead. It
 can only read:
@@ -105,14 +102,8 @@ Or run it with Docker:
 docker run -p 8080:8080 ghcr.io/basecamp/writebook-cli mcp serve --instance https://books.example.com --bind 0.0.0.0:8080
 ```
 
-Agents that sign in with OAuth are sent to your Writebook to sign in. Put the
-server behind https, with the proxy passing on the original `Host` and sending
-`X-Forwarded-Proto: https`. If your proxy can't, pass the server's address with
-`--public-url https://mcp.example.com`. Run it yourself, next to your
-Writebook: every request's token passes through it.
-
-[doc/mcp-server.md](doc/mcp-server.md) shows how to set it up behind
-kamal-proxy, Caddy and Apache, and with ONCE.
+To put it behind a proxy or run it with ONCE, see
+[doc/mcp-server.md](doc/mcp-server.md).
 
 To browse your books in the terminal, and add, delete, move and publish
 pages, run:

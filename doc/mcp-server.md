@@ -8,6 +8,9 @@ and builds the addresses it gives them from the request. So the proxy must:
 - send `X-Forwarded-Proto: https`,
 - pass on the `Authorization` header.
 
+Run it yourself, next to your Writebook: every request's token passes
+through it.
+
 If the proxy can't pass on the `Host`, give the server its address with
 `--public-url https://mcp.example.com`.
 

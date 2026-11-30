@@ -169,6 +169,7 @@ impl SettingsPage {
             ..area
         };
         let invite_height = match (&people.join_url, self.showing_qr) {
+            (None, _) if people.sign_in_to_administer.is_some() => 6,
             (None, _) => 0,
             (Some(url), true) => 6 + views::qr_lines(url, &self.host).len() as u16,
             (Some(_), false) => 5,
@@ -179,6 +180,25 @@ impl SettingsPage {
             Constraint::Fill(1),
         ])
         .areas(area);
+
+        if let Some(command) = &people.sign_in_to_administer {
+            let lines = vec![
+                Line::from("This sign-in can't manage people").bold().centered(),
+                Line::default(),
+                Line::from(format!(
+                    "Sign in again with `{command}` and tick \"Manage people and settings\""
+                )),
+            ];
+            let block = Block::bordered()
+                .border_type(BorderType::Rounded)
+                .border_style(Style::default().fg(Color::DarkGray));
+            frame.render_widget(
+                Paragraph::new(lines)
+                    .block(block)
+                    .wrap(ratatui::widgets::Wrap { trim: true }),
+                invite,
+            );
+        }
 
         if let Some(url) = &people.join_url {
             let mut lines = vec![
