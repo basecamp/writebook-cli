@@ -80,18 +80,38 @@ impl std::error::Error for ApiError {}
 /// Writebook turned the request down because the sign-in's scope doesn't cover it.
 #[derive(Debug)]
 pub struct ScopeTooNarrow {
-    read_only: bool,
+    pub missing: MissingScope,
+}
+
+#[derive(Debug, PartialEq)]
+pub enum MissingScope {
+    Write,
+    Admin,
+    Unnamed,
+}
+
+impl MissingScope {
+    // Writebook names the scope a request needs (RFC 6750 §3); older ones
+    // don't, and only ever refuse a read-only sign-in's writes.
+    fn from_challenge(challenge: &str, read_only: bool) -> MissingScope {
+        match challenge.split("scope=\"").nth(1).and_then(|it| it.split('"').next()) {
+            Some(scope) if scope.split(' ').any(|it| it == "admin") => MissingScope::Admin,
+            Some(_) => MissingScope::Write,
+            None if read_only => MissingScope::Write,
+            None => MissingScope::Unnamed,
+        }
+    }
 }
 
 impl std::fmt::Display for ScopeTooNarrow {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        if self.read_only {
-            write!(f, "Writebook says this sign-in can't do that: it's read-only")
-        } else {
-            write!(
+        match self.missing {
+            MissingScope::Write => write!(f, "Writebook says this sign-in can only read, so it can't change books"),
+            MissingScope::Admin => write!(
                 f,
-                "Writebook says this sign-in can't do that. To manage people and settings, sign in again as an administrator with `writebook instance add <url>`"
-            )
+                "Writebook says this sign-in can't manage people and settings. Sign in again with `writebook instance add <url>` and tick \"Manage people and settings\""
+            ),
+            MissingScope::Unnamed => write!(f, "Writebook says this sign-in can't do that"),
         }
     }
 }
@@ -373,14 +393,18 @@ pub fn url_on(host: &str, path: &str) -> Result<String> {
 
 fn response_json(path: &str, mut response: Response, read_only: bool) -> Result<Value> {
     let status = response.status().as_u16();
-    let scope_too_narrow = response
+    let challenge = response
         .headers()
         .get("www-authenticate")
         .and_then(|it| it.to_str().ok())
-        .is_some_and(|it| it.contains("insufficient_scope"));
+        .filter(|it| it.contains("insufficient_scope"))
+        .map(str::to_string);
 
-    if status == 403 && scope_too_narrow {
-        Err(ScopeTooNarrow { read_only }.into())
+    if let (403, Some(challenge)) = (status, challenge) {
+        Err(ScopeTooNarrow {
+            missing: MissingScope::from_challenge(&challenge, read_only),
+        }
+        .into())
     } else {
         answer_json(path, status, response.body_mut().read_to_string())
     }
@@ -452,16 +476,31 @@ mod tests {
     use super::*;
 
     #[test]
-    fn says_what_a_sign_in_lacks() {
-        assert!(
-            ScopeTooNarrow { read_only: true }
-                .to_string()
-                .ends_with("it's read-only")
+    fn tells_which_scope_a_refusal_lacked() {
+        let challenge = |scope: &str| format!(r#"Bearer error="insufficient_scope", scope="{scope}""#);
+
+        assert_eq!(
+            MissingScope::from_challenge(&challenge("read write admin"), false),
+            MissingScope::Admin
+        );
+        assert_eq!(
+            MissingScope::from_challenge(&challenge("read write"), false),
+            MissingScope::Write
+        );
+        assert_eq!(
+            MissingScope::from_challenge(r#"Bearer error="insufficient_scope""#, true),
+            MissingScope::Write
+        );
+        assert_eq!(
+            MissingScope::from_challenge(r#"Bearer error="insufficient_scope""#, false),
+            MissingScope::Unnamed
         );
         assert!(
-            ScopeTooNarrow { read_only: false }
-                .to_string()
-                .contains("sign in again as an administrator")
+            ScopeTooNarrow {
+                missing: MissingScope::Admin
+            }
+            .to_string()
+            .contains("tick \"Manage people and settings\"")
         );
     }
 }

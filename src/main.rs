@@ -168,6 +168,11 @@ enum Command {
         #[usage(help = "Serve over HTTP at this address, like 127.0.0.1:8080, instead of stdio")]
         #[usage(long)]
         serve: Option<String>,
+        #[usage(
+            help = "With --serve, the address clients reach the server at, like https://mcp.example.com, when a proxy doesn't pass on the original Host"
+        )]
+        #[usage(long)]
+        public_url: Option<String>,
     },
     #[usage(help = "Browse your instances' books in the terminal, and arrange their pages")]
     Tui,
@@ -448,7 +453,8 @@ fn run(cli: Cli) -> Result<()> {
             instance,
             read_only,
             serve,
-        } => mcp::run(instance.as_deref(), read_only, serve.as_deref()),
+            public_url,
+        } => mcp::run(instance.as_deref(), read_only, serve.as_deref(), public_url.as_deref()),
         Command::Tui => tui::run(),
         Command::Setup => setup::run(),
         Command::Skill { command } => match command {

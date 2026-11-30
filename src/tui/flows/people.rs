@@ -40,9 +40,10 @@ fn workplace(can_administer: bool) -> (Tui, Arc<Mutex<Workplace>>) {
             reply(403, r#"{"error":"Only administrators can do that"}"#)
         } else if write && state.scope_too_narrow && request.path != "/users/1/profile.json" {
             let mut refused = reply(403, "");
-            refused
-                .headers
-                .push(("WWW-Authenticate", r#"Bearer error="insufficient_scope""#.to_string()));
+            refused.headers.push((
+                "WWW-Authenticate",
+                r#"Bearer error="insufficient_scope", scope="read write admin""#.to_string(),
+            ));
             refused
         } else {
             match (request.method.as_str(), request.path.as_str()) {
@@ -330,7 +331,7 @@ fn a_sign_in_without_the_admin_scope_says_to_sign_in_again() {
 
     tui.press(KeyCode::Down);
     tui.press(KeyCode::Right);
-    let screen = tui.wait_for("this sign-in can't do that");
+    let screen = tui.wait_for("can't manage people and settings");
     assert!(row(&screen, "Kevin").ends_with("‹ member ›"), "{screen}");
 }
 

@@ -182,7 +182,7 @@ fn needs_an_instance_on_stdio() {
 fn serves_each_http_caller_with_their_own_token() {
     let server = fake_writebook();
     let config = tempdir();
-    let (mut child, mut logs, endpoint) = serve(&server, &config);
+    let (mut child, mut logs, endpoint) = serve(&server, &config, &[]);
 
     let anonymous = post(
         &endpoint,
@@ -216,12 +216,22 @@ fn serves_each_http_caller_with_their_own_token() {
         .unwrap();
     assert_eq!(books.header("Authorization"), Some("Bearer wb_at_alice"));
 
-    let (_, revoked) = post(
-        &endpoint,
-        Some("wb_at_revoked"),
-        &json!({ "jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": { "name": "list_books", "arguments": {} } }),
+    let agent: ureq::Agent = ureq::Agent::config_builder().http_status_as_error(false).build().into();
+    let revoked = agent
+        .post(&endpoint)
+        .header("Authorization", "Bearer wb_at_revoked")
+        .send_json(json!({ "jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": { "name": "list_books", "arguments": {} } }))
+        .unwrap();
+    assert_eq!(
+        revoked.status().as_u16(),
+        401,
+        "a token Writebook turns away gets a 401, so the client renews it"
     );
-    assert!(revoked.contains("did not accept your Writebook token"), "{revoked}");
+    let challenge = revoked.headers().get("www-authenticate").unwrap().to_str().unwrap();
+    assert!(
+        challenge.starts_with(r#"Bearer error="invalid_token", resource_metadata=""#),
+        "{challenge}"
+    );
 
     child.kill().unwrap();
     child.wait().unwrap();
@@ -240,13 +250,7 @@ fn serves_each_http_caller_with_their_own_token() {
             )
         })
         .collect();
-    assert_eq!(
-        calls,
-        [
-            ("list_books", "ok", None),
-            ("list_books", "error", Some("token_rejected"))
-        ]
-    );
+    assert_eq!(calls, [("list_books", "ok", None)]);
     assert!(
         events
             .iter()
@@ -411,7 +415,7 @@ fn initialize() -> Value {
 fn points_mcp_clients_at_the_writebook_to_sign_in_with() {
     let server = fake_writebook();
     let config = tempdir();
-    let (mut child, _logs, endpoint) = serve(&server, &config);
+    let (mut child, _logs, endpoint) = serve(&server, &config, &[]);
     let base = endpoint.trim_end_matches("/mcp");
     let agent: ureq::Agent = ureq::Agent::config_builder().http_status_as_error(false).build().into();
 
@@ -437,7 +441,7 @@ fn points_mcp_clients_at_the_writebook_to_sign_in_with() {
 
     let mut behind_https = agent
         .get(&format!("{base}/.well-known/oauth-protected-resource/mcp"))
-        .header("X-Forwarded-Proto", "https")
+        .header("X-Forwarded-Proto", "https, http")
         .call()
         .unwrap();
     let metadata: Value = serde_json::from_str(&behind_https.body_mut().read_to_string().unwrap()).unwrap();
@@ -460,12 +464,39 @@ fn points_mcp_clients_at_the_writebook_to_sign_in_with() {
     child.wait().unwrap();
 }
 
+#[test]
+fn names_the_public_url_a_proxy_hides() {
+    let server = fake_writebook();
+    let config = tempdir();
+    let (mut child, _logs, endpoint) = serve(&server, &config, &["--public-url", "https://mcp.example.com/"]);
+    let agent: ureq::Agent = ureq::Agent::config_builder().http_status_as_error(false).build().into();
+
+    let anonymous = agent.post(&endpoint).send_json(initialize()).unwrap();
+    assert_eq!(
+        anonymous.headers().get("www-authenticate").unwrap().to_str().unwrap(),
+        r#"Bearer resource_metadata="https://mcp.example.com/.well-known/oauth-protected-resource/mcp""#
+    );
+
+    let mut response = agent
+        .get(&endpoint.replace("/mcp", "/.well-known/oauth-protected-resource/mcp"))
+        .header("Host", "upstream")
+        .call()
+        .unwrap();
+    let metadata: Value = serde_json::from_str(&response.body_mut().read_to_string().unwrap()).unwrap();
+    assert_eq!(metadata["resource"], json!("https://mcp.example.com/mcp"));
+
+    child.kill().unwrap();
+    child.wait().unwrap();
+}
+
 fn serve(
     server: &Server,
     config: &std::path::Path,
+    flags: &[&str],
 ) -> (std::process::Child, BufReader<std::process::ChildStderr>, String) {
     let mut child = Command::new(env!("CARGO_BIN_EXE_writebook"))
         .args(["mcp", "--instance", &server.url, "--serve", "127.0.0.1:0"])
+        .args(flags)
         .env_remove("WRITEBOOK_TOKEN")
         .env("XDG_CONFIG_HOME", config)
         .env("WRITEBOOK_NO_KEYRING", "1")
