@@ -178,7 +178,7 @@ enum Command {
 #[derive(Subcommands)]
 enum McpCommand {
     #[usage(
-        help = "Serve one instance over HTTP at /mcp. Each request to /mcp must include the caller's Writebook token as a Bearer header. Agents that sign in with OAuth are sent to the instance to sign in. The server uses plain HTTP, so put it behind https unless it only listens on this computer"
+        help = "Serve one instance over HTTP at /mcp. Agents sign in to the instance with OAuth, and the server exchanges their tokens with the instance using the secret in WRITEBOOK_MCP_SECRET, which must match the instance's MCP_SERVER_SECRET. The server uses plain HTTP, so put it behind https"
     )]
     Serve {
         #[usage(help = "The instance alias or URL to serve (defaults to the default instance)")]
@@ -188,10 +188,10 @@ enum McpCommand {
         #[usage(long, env = "WRITEBOOK_MCP_BIND", default = "127.0.0.1:8080")]
         bind: String,
         #[usage(
-            help = "The address clients reach the server at, like https://mcp.example.com, when a proxy doesn't pass on the original Host"
+            help = "The https address clients reach the server at, like https://mcp.example.com. Your Writebook's MCP_SERVER_URL is this address followed by /mcp"
         )]
         #[usage(long, env = "WRITEBOOK_MCP_PUBLIC_URL")]
-        public_url: Option<String>,
+        public_url: String,
     },
 }
 
@@ -466,7 +466,7 @@ fn run(cli: Cli) -> Result<()> {
                 instance,
                 bind,
                 public_url,
-            }) => mcp::serve(instance.as_deref(), read_only, &bind, public_url.as_deref()),
+            }) => mcp::serve(instance.as_deref(), read_only, &bind, &public_url),
         },
         Command::Tui => tui::run(),
         Command::Setup => setup::run(),

@@ -7,9 +7,12 @@
 mod support;
 
 use serde_json::{Value, json};
+use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Write};
 use std::process::{Child, ChildStdout, Command, Stdio};
 use support::{Server, reply, tempdir};
+
+const SECRET: &str = "the secret the MCP server and Writebook share";
 
 #[test]
 fn reads_and_changes_pages_on_stdio() {
@@ -264,7 +267,11 @@ fn serves_each_http_caller_with_their_own_token() {
         .into_iter()
         .find(|it| it.path == "/books.json")
         .unwrap();
-    assert_eq!(books.header("Authorization"), Some("Bearer wb_at_alice"));
+    assert_eq!(
+        books.header("Authorization"),
+        Some("Bearer wb_at_alice_exchanged"),
+        "tools use the exchanged token, never the client's own"
+    );
 
     let agent: ureq::Agent = ureq::Agent::config_builder().http_status_as_error(false).build().into();
     let revoked = agent
@@ -315,8 +322,13 @@ fn serves_each_http_caller_with_their_own_token() {
 
 fn fake_writebook() -> Server {
     Server::start(|request| match (request.method.as_str(), request.path.as_str()) {
+        ("POST", "/oauth/tokens") => exchange(&request.body),
         _ if request.header("Authorization") == Some("Bearer wb_at_revoked") => reply(401, ""),
-        ("PATCH", _) if request.header("Authorization") == Some("Bearer wb_at_reader") => {
+        ("PATCH", _)
+            if request
+                .header("Authorization")
+                .is_some_and(|it| it.starts_with("Bearer wb_at_reader")) =>
+        {
             let mut refused = reply(403, "");
             refused.headers.push((
                 "WWW-Authenticate",
@@ -324,7 +336,11 @@ fn fake_writebook() -> Server {
             ));
             refused
         }
-        ("PATCH", _) if request.header("Authorization") == Some("Bearer wb_at_unnamed") => {
+        ("PATCH", _)
+            if request
+                .header("Authorization")
+                .is_some_and(|it| it.starts_with("Bearer wb_at_unnamed")) =>
+        {
             let mut refused = reply(403, "");
             refused
                 .headers
@@ -467,6 +483,28 @@ impl Drop for Mcp {
     }
 }
 
+fn exchange(body: &str) -> support::Reply {
+    let form: HashMap<String, String> = url::form_urlencoded::parse(body.as_bytes()).into_owned().collect();
+    let subject = form["subject_token"].as_str();
+
+    if form["grant_type"] != "urn:ietf:params:oauth:grant-type:token-exchange"
+        || form["client_id"] != "writebook-mcp-server"
+    {
+        reply(400, r#"{"error":"unsupported_grant_type"}"#)
+    } else if form["client_secret"] != SECRET {
+        reply(401, r#"{"error":"invalid_client"}"#)
+    } else if subject == "wb_at_broken" {
+        reply(500, "")
+    } else if subject == "wb_at_revoked" || subject == "wb_at_checking_the_secret" {
+        reply(400, r#"{"error":"invalid_grant"}"#)
+    } else {
+        reply(
+            200,
+            &json!({ "access_token": format!("{subject}_exchanged"), "issued_token_type": "urn:ietf:params:oauth:token-type:access_token", "token_type": "Bearer", "expires_in": 300, "scope": "read write" }).to_string(),
+        )
+    }
+}
+
 fn instance(alias: &str, url: &str) -> String {
     format!("[instances.{alias}]\nurl = \"{url}\"\ndefault_profile = \"default\"\nprofiles = [\"default\"]\n")
 }
@@ -492,29 +530,26 @@ fn points_mcp_clients_at_the_writebook_to_sign_in_with() {
     assert_eq!(anonymous.status().as_u16(), 401);
     assert_eq!(
         anonymous.headers().get("www-authenticate").unwrap().to_str().unwrap(),
-        format!(r#"Bearer resource_metadata="{base}/.well-known/oauth-protected-resource/mcp""#)
+        r#"Bearer resource_metadata="https://mcp.example.com/.well-known/oauth-protected-resource/mcp""#
     );
 
-    for (path, resource) in [
-        ("/.well-known/oauth-protected-resource/mcp", endpoint.as_str()),
-        ("/.well-known/oauth-protected-resource", base),
-    ] {
-        let mut response = agent.get(&format!("{base}{path}")).call().unwrap();
-        assert_eq!(response.status().as_u16(), 200, "{path}");
-        let metadata: Value = serde_json::from_str(&response.body_mut().read_to_string().unwrap()).unwrap();
-        assert_eq!(metadata["resource"], json!(resource), "{path}");
-        assert_eq!(metadata["authorization_servers"], json!([server.url]));
-        assert_eq!(metadata["scopes_supported"], json!(["read", "write"]), "{path}");
-        assert_eq!(metadata["bearer_methods_supported"], json!(["header"]), "{path}");
-    }
-
-    let mut behind_https = agent
+    let mut response = agent
         .get(&format!("{base}/.well-known/oauth-protected-resource/mcp"))
-        .header("X-Forwarded-Proto", "https, http")
+        .header("Host", "upstream")
         .call()
         .unwrap();
-    let metadata: Value = serde_json::from_str(&behind_https.body_mut().read_to_string().unwrap()).unwrap();
-    assert_eq!(metadata["resource"], json!(endpoint.replace("http://", "https://")));
+    assert_eq!(response.status().as_u16(), 200);
+    let metadata: Value = serde_json::from_str(&response.body_mut().read_to_string().unwrap()).unwrap();
+    assert_eq!(metadata["resource"], json!("https://mcp.example.com/mcp"));
+    assert_eq!(metadata["authorization_servers"], json!([server.url]));
+    assert_eq!(metadata["scopes_supported"], json!(["read", "write"]));
+    assert_eq!(metadata["bearer_methods_supported"], json!(["header"]));
+
+    let root = agent
+        .get(&format!("{base}/.well-known/oauth-protected-resource"))
+        .call()
+        .unwrap();
+    assert_eq!(root.status().as_u16(), 404, "only /mcp is a resource");
 
     let up = agent.get(&format!("{base}/up")).call().unwrap();
     assert_eq!(
@@ -523,67 +558,47 @@ fn points_mcp_clients_at_the_writebook_to_sign_in_with() {
         "proxies like kamal-proxy check /up before sending traffic"
     );
 
-    let mut without_host = std::net::TcpStream::connect(base.trim_start_matches("http://")).unwrap();
-    std::io::Write::write_all(
-        &mut without_host,
-        b"GET /.well-known/oauth-protected-resource/mcp HTTP/1.0\r\n\r\n",
-    )
-    .unwrap();
-    let mut answer = String::new();
-    std::io::Read::read_to_string(&mut without_host, &mut answer).unwrap();
-    assert!(
-        answer.starts_with("HTTP/1.0 400"),
-        "a request with no Host gets no made-up address"
-    );
-
-    for (token, challenge) in [
-        (None, "Bearer"),
-        (Some("wb_at_revoked"), r#"Bearer error="invalid_token""#),
-    ] {
-        let authorization = token
-            .map(|it| format!("Authorization: Bearer {it}\r\n"))
-            .unwrap_or_default();
-        let mut without_host = std::net::TcpStream::connect(base.trim_start_matches("http://")).unwrap();
-        std::io::Write::write_all(
-            &mut without_host,
-            format!("POST /mcp HTTP/1.0\r\n{authorization}Content-Length: 0\r\n\r\n").as_bytes(),
-        )
+    let revoked = agent
+        .post(&endpoint)
+        .header("Authorization", "Bearer wb_at_revoked")
+        .send_json(initialize())
         .unwrap();
-        let mut answer = String::new();
-        std::io::Read::read_to_string(&mut without_host, &mut answer).unwrap();
-        assert!(answer.starts_with("HTTP/1.0 401"), "{answer}");
-        assert!(
-            answer
-                .to_lowercase()
-                .contains(&format!("www-authenticate: {}\r\n", challenge.to_lowercase())),
-            "{answer}"
-        );
-    }
+    assert_eq!(revoked.status().as_u16(), 401);
+    assert_eq!(
+        revoked.headers().get("www-authenticate").unwrap().to_str().unwrap(),
+        r#"Bearer error="invalid_token", resource_metadata="https://mcp.example.com/.well-known/oauth-protected-resource/mcp""#
+    );
 
     child.kill().unwrap();
     child.wait().unwrap();
 }
 
 #[test]
-fn checks_a_token_with_writebook_once_a_minute() {
+fn exchanges_a_token_once_until_the_exchanged_one_runs_out() {
     let server = fake_writebook();
     let config = tempdir();
     let (mut child, _logs, endpoint) = serve(&server, &config, &[], &[]);
 
-    for id in 1..=3 {
+    for token in ["wb_at_bob", "wb_at_bob", "wb_at_bob", "wb_at_revoked", "wb_at_revoked"] {
         post(
             &endpoint,
-            Some("wb_at_bob"),
-            &json!({ "jsonrpc": "2.0", "id": id, "method": "tools/list" }),
+            Some(token),
+            &json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/list" }),
         );
     }
 
-    let checks = server
+    let exchanges: Vec<String> = server
         .requests()
         .into_iter()
-        .filter(|it| it.path == "/books.json" && it.header("Authorization") == Some("Bearer wb_at_bob"))
-        .count();
-    assert_eq!(checks, 1);
+        .filter(|it| it.path == "/oauth/tokens" && !it.body.contains("checking_the_secret"))
+        .map(|it| it.body)
+        .collect();
+    assert_eq!(exchanges.len(), 2, "{exchanges:?}");
+    assert!(exchanges[0].contains("subject_token=wb_at_bob"), "{exchanges:?}");
+    assert!(
+        exchanges[1].contains("subject_token=wb_at_revoked"),
+        "a refused token is remembered too"
+    );
 
     child.kill().unwrap();
     child.wait().unwrap();
@@ -613,17 +628,17 @@ fn tells_a_read_only_connection_to_reconnect_to_change_books() {
 fn serves_only_the_tools_that_read_however_read_only_is_set() {
     let server = fake_writebook();
     let config = tempdir();
-    let ways: [(&[&str], &[(&str, &str)]); 3] = [
+    let ways = [
         (
-            &["mcp", "serve", "--bind", "127.0.0.1:0"],
-            &[("WRITEBOOK_MCP_READ_ONLY", "true")],
+            vec!["mcp", "serve", "--bind", "127.0.0.1:0"],
+            vec![("WRITEBOOK_MCP_READ_ONLY", "true")],
         ),
-        (&["mcp", "--read-only", "serve", "--bind", "127.0.0.1:0"], &[]),
-        (&["mcp", "serve", "--bind", "127.0.0.1:0", "--read-only"], &[]),
+        (vec!["mcp", "--read-only", "serve", "--bind", "127.0.0.1:0"], vec![]),
+        (vec!["mcp", "serve", "--bind", "127.0.0.1:0", "--read-only"], vec![]),
     ];
 
     for (args, envs) in ways {
-        let (mut child, _logs, endpoint) = serve_with(&server.url, &config, args, envs);
+        let (mut child, _logs, endpoint) = serve_with(&server.url, &config, &args, &envs);
         let (_, tools) = post(
             &endpoint,
             Some("wb_at_alice"),
@@ -658,16 +673,14 @@ fn listens_where_the_environment_says() {
 }
 
 #[test]
-fn answers_502_when_it_cant_check_a_token_with_writebook() {
-    let unreachable = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-    let instance = format!("http://{}", unreachable.local_addr().unwrap());
-    drop(unreachable);
+fn answers_502_when_writebook_fails_to_exchange_a_token() {
+    let server = fake_writebook();
     let config = tempdir();
-    let (mut child, _logs, endpoint) = serve_with(&instance, &config, &["mcp", "serve", "--bind", "127.0.0.1:0"], &[]);
+    let (mut child, _logs, endpoint) = serve(&server, &config, &[], &[]);
 
     let (status, answer) = post(
         &endpoint,
-        Some("wb_at_alice"),
+        Some("wb_at_broken"),
         &json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/list" }),
     );
     assert_eq!(status, 502, "{answer}");
@@ -678,33 +691,27 @@ fn answers_502_when_it_cant_check_a_token_with_writebook() {
 }
 
 #[test]
-fn names_the_public_url_a_proxy_hides() {
+fn wont_start_without_a_secret_writebook_accepts() {
     let server = fake_writebook();
-    let config = tempdir();
-    let (mut child, _logs, endpoint) = serve(
-        &server,
-        &config,
-        &[],
-        &[("WRITEBOOK_MCP_PUBLIC_URL", "https://mcp.example.com/")],
-    );
-    let agent: ureq::Agent = ureq::Agent::config_builder().http_status_as_error(false).build().into();
+    let serve = |envs: &[(&str, &str)]| {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_writebook"));
+        command
+            .args(["mcp", "serve", "--bind", "127.0.0.1:0", "--instance", &server.url])
+            .args(["--public-url", "https://mcp.example.com"])
+            .env_remove("WRITEBOOK_MCP_SECRET")
+            .envs(envs.iter().copied())
+            .env("XDG_CONFIG_HOME", tempdir())
+            .env("WRITEBOOK_NO_KEYRING", "1");
+        command.output().unwrap()
+    };
 
-    let anonymous = agent.post(&endpoint).send_json(initialize()).unwrap();
-    assert_eq!(
-        anonymous.headers().get("www-authenticate").unwrap().to_str().unwrap(),
-        r#"Bearer resource_metadata="https://mcp.example.com/.well-known/oauth-protected-resource/mcp""#
-    );
+    let without = serve(&[]);
+    assert!(!without.status.success());
+    assert!(String::from_utf8_lossy(&without.stderr).contains("set WRITEBOOK_MCP_SECRET"));
 
-    let mut response = agent
-        .get(&endpoint.replace("/mcp", "/.well-known/oauth-protected-resource/mcp"))
-        .header("Host", "upstream")
-        .call()
-        .unwrap();
-    let metadata: Value = serde_json::from_str(&response.body_mut().read_to_string().unwrap()).unwrap();
-    assert_eq!(metadata["resource"], json!("https://mcp.example.com/mcp"));
-
-    child.kill().unwrap();
-    child.wait().unwrap();
+    let wrong = serve(&[("WRITEBOOK_MCP_SECRET", "not the secret")]);
+    assert!(!wrong.status.success());
+    assert!(String::from_utf8_lossy(&wrong.stderr).contains("didn't accept WRITEBOOK_MCP_SECRET"));
 }
 
 fn serve(
@@ -733,6 +740,8 @@ fn serve_with(
         .env_remove("WRITEBOOK_MCP_BIND")
         .env_remove("WRITEBOOK_MCP_PUBLIC_URL")
         .env("WRITEBOOK_MCP_INSTANCE", instance)
+        .env("WRITEBOOK_MCP_PUBLIC_URL", "https://mcp.example.com")
+        .env("WRITEBOOK_MCP_SECRET", SECRET)
         .envs(envs.iter().copied())
         .env("XDG_CONFIG_HOME", config)
         .env("WRITEBOOK_NO_KEYRING", "1")

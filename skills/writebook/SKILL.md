@@ -287,16 +287,15 @@ claude mcp add writebook -- writebook mcp
 To give other people's agents access to one instance, run it as a server:
 
 ```sh
-writebook mcp serve --instance https://books.example.com --bind 0.0.0.0:8080
+WRITEBOOK_MCP_SECRET=<secret> writebook mcp serve \
+  --instance https://books.example.com --public-url https://mcp.example.com
 ```
 
-The server doesn't use the user's sign-in. Each request to `/mcp` must send a
-Writebook token as a Bearer header. Agents that sign in with OAuth are sent to
-the instance to sign in. If the server is behind a proxy that doesn't pass on
-the original `Host` header, start it with `--public-url` and the server's
-https address. The server sends the token only to that instance. The
-server uses plain HTTP, so put it behind https unless it listens only on this
-computer. The Docker image `ghcr.io/basecamp/writebook-cli` runs this
+The server doesn't use the user's sign-in. Agents sign in to the instance with
+OAuth, and the instance issues them tokens that only this server accepts. The
+instance needs `MCP_SERVER_URL` set to the public URL followed by `/mcp`, and
+`MCP_SERVER_SECRET` set to the same secret. The server uses plain HTTP, so put
+it behind https. The Docker image `ghcr.io/basecamp/writebook-cli` runs this
 server on port 80 unless you give it another command.
 
 If you already use the CLI, you don't need the MCP server.

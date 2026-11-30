@@ -6,6 +6,7 @@
 //! token. The server sends that token only to that instance and uses no
 //! stored login, so a request without a token can't use anyone else's.
 
+mod exchange;
 mod log;
 mod tools;
 
@@ -23,14 +24,14 @@ use rmcp::transport::streamable_http_server::{
     StreamableHttpServerConfig, StreamableHttpService, session::never::NeverSessionManager,
 };
 use rmcp::{ErrorData, RoleServer, ServerHandler, ServiceExt};
-use sha2::Digest;
 use std::time::Instant;
 
 use crate::inventory::{self, Inventory};
 use crate::web::Web;
 use crate::{api, creds};
+use exchange::{Exchange, Exchanged};
 
-const ACCEPTED_FOR: std::time::Duration = std::time::Duration::from_secs(60);
+const SECRET_VARIABLE: &str = "WRITEBOOK_MCP_SECRET";
 
 pub fn run(read_only: bool) -> Result<()> {
     let runtime = tokio::runtime::Builder::new_multi_thread().enable_all().build()?;
@@ -39,20 +40,23 @@ pub fn run(read_only: bool) -> Result<()> {
     runtime.block_on(serve_stdio(read_only))
 }
 
-pub fn serve(instance: Option<&str>, read_only: bool, bind: &str, public_url: Option<&str>) -> Result<()> {
+pub fn serve(instance: Option<&str>, read_only: bool, bind: &str, public_url: &str) -> Result<()> {
     let host = inventory::host(instance)?;
     creds::ensure_private_connection(&host)?;
-    let public_url = match public_url {
-        Some(url) => Some(origin(url).context(
-            "--public-url takes the address clients reach the server at, with no path, like https://mcp.example.com",
-        )?),
-        None => None,
-    };
+    let public_url = origin(public_url).context(
+        "--public-url takes the https address clients reach the server at, with no path, like https://mcp.example.com",
+    )?;
+    let secret = std::env::var(SECRET_VARIABLE)
+        .ok()
+        .filter(|it| !it.is_empty())
+        .with_context(|| format!("set {SECRET_VARIABLE} to the MCP_SERVER_SECRET your Writebook has"))?;
+    let exchange = Exchange::new(host.clone(), secret);
+    exchange.check_secret()?;
 
     let runtime = tokio::runtime::Builder::new_multi_thread().enable_all().build()?;
     log::start();
 
-    runtime.block_on(serve_http(host, read_only, bind, public_url))
+    runtime.block_on(serve_http(host, read_only, bind, public_url, exchange))
 }
 
 fn origin(url: &str) -> Option<String> {
@@ -94,14 +98,20 @@ async fn serve_stdio(read_only: bool) -> Result<()> {
     Ok(())
 }
 
-async fn serve_http(host: String, read_only: bool, address: &str, public_url: Option<String>) -> Result<()> {
+async fn serve_http(
+    host: String,
+    read_only: bool,
+    address: &str,
+    public_url: String,
+    exchange: Exchange,
+) -> Result<()> {
     let listener = tokio::net::TcpListener::bind(address)
         .await
         .with_context(|| format!("could not listen on {address}"))?;
     let gate = Gate {
-        writebook: host.clone(),
+        exchange,
         public_url,
-        accepted: Default::default(),
+        writebook: host.clone(),
     };
     let logged = host.clone();
     let writebook = Writebook {
@@ -127,23 +137,14 @@ async fn serve_http(host: String, read_only: bool, address: &str, public_url: Op
         .with_json_response(true);
     let service: StreamableHttpService<Writebook, NeverSessionManager> =
         StreamableHttpService::new(move || Ok(writebook.clone()), Default::default(), config);
-    let root = gate.clone();
-    let mcp = gate.clone();
+    let metadata = gate.clone();
     let router = axum::Router::new()
         .route_service("/mcp", service)
         .route_layer(middleware::from_fn_with_state(gate, require_token))
         .route("/up", axum::routing::get(|| async { "ok\n" }))
         .route(
-            "/.well-known/oauth-protected-resource",
-            axum::routing::get(
-                move |headers: axum::http::HeaderMap| async move { root.resource_metadata(&headers, "") },
-            ),
-        )
-        .route(
             "/.well-known/oauth-protected-resource/mcp",
-            axum::routing::get(
-                move |headers: axum::http::HeaderMap| async move { mcp.resource_metadata(&headers, "/mcp") },
-            ),
+            axum::routing::get(move || async move { metadata.resource_metadata() }),
         )
         .layer(middleware::from_fn(log_request));
 
@@ -168,86 +169,39 @@ async fn log_request(request: Request, next: Next) -> Response {
 
 async fn require_token(
     axum::extract::State(gate): axum::extract::State<Gate>,
-    request: Request,
+    mut request: Request,
     next: Next,
 ) -> Response {
     match bearer(request.headers()) {
-        None => gate.challenge(request.headers(), None, "a Writebook token is required\n"),
-        Some(token) => match gate.check(token).await {
-            Check::Accepted => next.run(request).await,
-            Check::Rejected => gate.challenge(
-                request.headers(),
-                Some("invalid_token"),
-                "Writebook did not accept this token\n",
-            ),
-            Check::Failed => (StatusCode::BAD_GATEWAY, "could not check the token with Writebook\n").into_response(),
+        None => gate.challenge(None, "a Writebook token is required\n"),
+        Some(token) => match gate.exchange.for_api(token).await {
+            Exchanged::Token(token) => {
+                request.extensions_mut().insert(token);
+                next.run(request).await
+            }
+            Exchanged::Refused => gate.challenge(Some("invalid_token"), "Writebook did not accept this token\n"),
+            Exchanged::Failed => {
+                (StatusCode::BAD_GATEWAY, "could not check the token with Writebook\n").into_response()
+            }
         },
     }
 }
 
-enum Check {
-    Accepted,
-    Rejected,
-    Failed,
-}
-
 #[derive(Clone)]
 struct Gate {
+    exchange: Exchange,
+    public_url: String,
     writebook: String,
-    public_url: Option<String>,
-    accepted: std::sync::Arc<std::sync::Mutex<std::collections::HashMap<[u8; 32], Instant>>>,
 }
 
 impl Gate {
-    async fn check(&self, token: String) -> Check {
-        let digest: [u8; 32] = sha2::Sha256::digest(token.as_bytes()).into();
-
-        if self.recently_accepted(&digest) {
-            Check::Accepted
-        } else {
-            let writebook = self.writebook.clone();
-            let answer = tokio::task::spawn_blocking(move || {
-                api::agent()
-                    .get(&format!("{writebook}/books.json"))
-                    .header("Authorization", &format!("Bearer {token}"))
-                    .header("Accept", "application/json")
-                    .call()
-                    .map(|it| it.status().as_u16())
-            })
-            .await;
-
-            match answer {
-                Ok(Ok(401)) => Check::Rejected,
-                Ok(Ok(status)) if (200..300).contains(&status) => {
-                    self.remember(digest);
-                    Check::Accepted
-                }
-                _ => Check::Failed,
-            }
-        }
-    }
-
-    fn recently_accepted(&self, digest: &[u8; 32]) -> bool {
-        match self.accepted.lock() {
-            Ok(accepted) => accepted.get(digest).is_some_and(|it| it.elapsed() < ACCEPTED_FOR),
-            Err(_) => false,
-        }
-    }
-
-    fn remember(&self, digest: [u8; 32]) {
-        if let Ok(mut accepted) = self.accepted.lock() {
-            accepted.retain(|_, at| at.elapsed() < ACCEPTED_FOR);
-            accepted.insert(digest, Instant::now());
-        }
-    }
-
     // https://www.rfc-editor.org/rfc/rfc9728#section-5.1
-    fn challenge(&self, headers: &axum::http::HeaderMap, error: Option<&str>, message: &'static str) -> Response {
+    fn challenge(&self, error: Option<&str>, message: &'static str) -> Response {
         let error = error.map(|it| format!(r#"error="{it}", "#)).unwrap_or_default();
-        let challenge = match self.public_url(headers) {
-            Some(url) => format!(r#"Bearer {error}resource_metadata="{url}/.well-known/oauth-protected-resource/mcp""#),
-            None => format!("Bearer {error}").trim_end_matches([',', ' ']).to_string(),
-        };
+        let challenge = format!(
+            r#"Bearer {error}resource_metadata="{}/.well-known/oauth-protected-resource/mcp""#,
+            self.public_url
+        );
 
         (
             StatusCode::UNAUTHORIZED,
@@ -257,40 +211,16 @@ impl Gate {
             .into_response()
     }
 
-    // The resource is the path the metadata was asked for under, so the bare
-    // well-known path describes the server's root.
-    // https://www.rfc-editor.org/rfc/rfc9728#section-3.3
-    fn resource_metadata(&self, headers: &axum::http::HeaderMap, path: &str) -> Response {
-        match self.public_url(headers) {
-            Some(url) => {
-                let metadata = serde_json::json!({
-                    "resource": format!("{url}{path}"),
-                    "resource_name": "Writebook",
-                    "authorization_servers": [self.writebook],
-                    "scopes_supported": ["read", "write"],
-                    "bearer_methods_supported": ["header"],
-                });
+    fn resource_metadata(&self) -> Response {
+        let metadata = serde_json::json!({
+            "resource": format!("{}/mcp", self.public_url),
+            "resource_name": "Writebook",
+            "authorization_servers": [self.writebook],
+            "scopes_supported": ["read", "write"],
+            "bearer_methods_supported": ["header"],
+        });
 
-                ([(header::CONTENT_TYPE, "application/json")], metadata.to_string()).into_response()
-            }
-            None => (StatusCode::BAD_REQUEST, "a Host header is required\n").into_response(),
-        }
-    }
-
-    fn public_url(&self, headers: &axum::http::HeaderMap) -> Option<String> {
-        match &self.public_url {
-            Some(url) => Some(url.clone()),
-            None => {
-                let forwarded = headers.get("x-forwarded-proto").and_then(|it| it.to_str().ok());
-                let scheme = match forwarded.and_then(|it| it.split(',').next()).map(str::trim) {
-                    Some("https") => "https",
-                    _ => "http",
-                };
-                let host = headers.get(header::HOST)?.to_str().ok()?;
-
-                origin(&format!("{scheme}://{host}"))
-            }
-        }
+        ([(header::CONTENT_TYPE, "application/json")], metadata.to_string()).into_response()
     }
 }
 
@@ -408,11 +338,11 @@ impl ServerHandler for Writebook {
             Origin::Served { host } => match context
                 .extensions
                 .get::<Parts>()
-                .and_then(|parts| bearer(&parts.headers))
+                .and_then(|parts| parts.extensions.get::<exchange::ApiToken>())
             {
                 Some(token) => Some(Connection {
                     host: host.clone(),
-                    caller_token: Some(token),
+                    caller_token: Some(token.0.clone()),
                 }),
                 None => return Ok(failure("a Writebook token is required").into()),
             },
