@@ -77,7 +77,6 @@ impl std::fmt::Display for ApiError {
 
 impl std::error::Error for ApiError {}
 
-/// Writebook turned the request down because the sign-in's scope doesn't cover it.
 #[derive(Debug)]
 pub struct ScopeTooNarrow {
     pub missing: MissingScope,
@@ -91,13 +90,11 @@ pub enum MissingScope {
 }
 
 impl MissingScope {
-    // Writebook names the scope a request needs (RFC 6750 §3); older ones
-    // don't, and only ever refuse a read-only sign-in's writes.
-    fn from_challenge(challenge: &str, read_only: bool) -> MissingScope {
+    // https://www.rfc-editor.org/rfc/rfc6750#section-3
+    fn from_challenge(challenge: &str) -> MissingScope {
         match challenge.split("scope=\"").nth(1).and_then(|it| it.split('"').next()) {
             Some(scope) if scope.split(' ').any(|it| it == "admin") => MissingScope::Admin,
             Some(_) => MissingScope::Write,
-            None if read_only => MissingScope::Write,
             None => MissingScope::Unnamed,
         }
     }
@@ -247,7 +244,7 @@ impl Client {
 
     fn request(&mut self, path: &str, request: Request) -> Result<Value> {
         let response = self.send_renewing(|client| client.send(path, &request))?;
-        response_json(path, response, self.read_only())
+        response_json(path, response)
     }
 
     fn multipart(&mut self, path: &str, method: MultipartMethod, parts: &[Part]) -> Result<Value> {
@@ -256,11 +253,7 @@ impl Client {
         let content_type = format!("multipart/form-data; boundary={boundary}");
 
         let response = self.send_renewing(|client| client.send_multipart(path, method, &content_type, &body))?;
-        response_json(path, response, self.read_only())
-    }
-
-    fn read_only(&self) -> bool {
-        self.token.access == creds::Access::ReadOnly
+        response_json(path, response)
     }
 
     fn send_renewing(&mut self, send: impl Fn(&Client) -> Result<Response>) -> Result<Response> {
@@ -391,7 +384,7 @@ pub fn url_on(host: &str, path: &str) -> Result<String> {
     }
 }
 
-fn response_json(path: &str, mut response: Response, read_only: bool) -> Result<Value> {
+fn response_json(path: &str, mut response: Response) -> Result<Value> {
     let status = response.status().as_u16();
     let challenge = response
         .headers()
@@ -402,7 +395,7 @@ fn response_json(path: &str, mut response: Response, read_only: bool) -> Result<
 
     if let (403, Some(challenge)) = (status, challenge) {
         Err(ScopeTooNarrow {
-            missing: MissingScope::from_challenge(&challenge, read_only),
+            missing: MissingScope::from_challenge(&challenge),
         }
         .into())
     } else {
@@ -469,38 +462,4 @@ fn multipart_boundary() -> String {
         .expect("clock before 1970")
         .as_nanos();
     format!("writebook-{nanos}-{}", std::process::id())
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn tells_which_scope_a_refusal_lacked() {
-        let challenge = |scope: &str| format!(r#"Bearer error="insufficient_scope", scope="{scope}""#);
-
-        assert_eq!(
-            MissingScope::from_challenge(&challenge("read write admin"), false),
-            MissingScope::Admin
-        );
-        assert_eq!(
-            MissingScope::from_challenge(&challenge("read write"), false),
-            MissingScope::Write
-        );
-        assert_eq!(
-            MissingScope::from_challenge(r#"Bearer error="insufficient_scope""#, true),
-            MissingScope::Write
-        );
-        assert_eq!(
-            MissingScope::from_challenge(r#"Bearer error="insufficient_scope""#, false),
-            MissingScope::Unnamed
-        );
-        assert!(
-            ScopeTooNarrow {
-                missing: MissingScope::Admin
-            }
-            .to_string()
-            .contains("tick \"Manage people and settings\"")
-        );
-    }
 }

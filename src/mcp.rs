@@ -45,9 +45,27 @@ pub fn run(instance: Option<&str>, read_only: bool, serve: Option<&str>, public_
         Some(address) => {
             let host = inventory::host(instance)?;
             creds::ensure_private_connection(&host)?;
-            let public_url = public_url.map(|it| it.trim_end_matches('/').to_string());
+            let public_url = public_url.map(origin).transpose()?;
             runtime.block_on(serve_http(host, read_only, address, public_url))
         }
+    }
+}
+
+fn origin(url: &str) -> Result<String> {
+    let parsed = url::Url::parse(url).ok().filter(|it| {
+        matches!(it.scheme(), "http" | "https")
+            && it.host().is_some()
+            && it.path() == "/"
+            && it.query().is_none()
+            && it.fragment().is_none()
+            && it.username().is_empty()
+    });
+
+    match parsed {
+        Some(parsed) => Ok(parsed.origin().ascii_serialization()),
+        None => bail!(
+            "--public-url takes the address clients reach the server at, with no path, like https://mcp.example.com"
+        ),
     }
 }
 
@@ -174,9 +192,6 @@ struct Gate {
 }
 
 impl Gate {
-    // A token Writebook turns away gets a 401 here, so the client renews it,
-    // rather than a tool error inside a 200. Tokens Writebook accepted are
-    // remembered by digest for a minute, so most requests aren't checked twice.
     async fn rejects(&self, token: String) -> bool {
         let digest: [u8; 32] = sha2::Sha256::digest(token.as_bytes()).into();
 
@@ -255,7 +270,6 @@ impl Gate {
         }
     }
 
-    // --public-url wins, for proxies like nginx that send their own name as Host.
     fn public_url(&self, headers: &axum::http::HeaderMap) -> Option<String> {
         match &self.public_url {
             Some(url) => Some(url.clone()),

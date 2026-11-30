@@ -167,6 +167,58 @@ fn a_change_writebook_answers_without_an_id_is_an_error() {
 }
 
 #[test]
+fn says_what_a_refused_change_lacks() {
+    let server = fake_writebook();
+    let change = json!({ "book_id": 4, "page_id": 12, "fingerprint": "g", "markdown": "Call" });
+
+    let mut reader = Mcp::start(&server, Some("wb_at_reader"));
+    let refused = reader.call_failing("update_page", change.clone());
+    assert!(refused.contains("can only read, so it can't change books"), "{refused}");
+
+    let mut unnamed = Mcp::start(&server, Some("wb_at_unnamed"));
+    let refused = unnamed.call_failing("update_page", change);
+    assert!(
+        refused.ends_with("Writebook says this sign-in can't do that"),
+        "{refused}"
+    );
+}
+
+#[test]
+fn takes_a_public_url_only_with_serve_and_only_as_an_origin() {
+    let without_serve = support::writebook(&["mcp", "--public-url", "https://mcp.example.com"], &[]);
+    assert!(!without_serve.status.success());
+    assert!(
+        support::stderr(&without_serve).contains("--public-url only goes with --serve"),
+        "{}",
+        support::stderr(&without_serve)
+    );
+
+    for url in [
+        "mcp.example.com",
+        "https://mcp.example.com/mcp",
+        "ftp://mcp.example.com",
+    ] {
+        let output = support::writebook(
+            &[
+                "mcp",
+                "--instance",
+                "https://books.example.com",
+                "--serve",
+                "127.0.0.1:0",
+                "--public-url",
+                url,
+            ],
+            &[],
+        );
+        assert!(!output.status.success(), "{url}");
+        assert!(
+            support::stderr(&output).contains("with no path, like https://mcp.example.com"),
+            "{url}"
+        );
+    }
+}
+
+#[test]
 fn needs_an_instance_on_stdio() {
     let output = support::writebook(&["mcp"], &[]);
 
@@ -182,7 +234,7 @@ fn needs_an_instance_on_stdio() {
 fn serves_each_http_caller_with_their_own_token() {
     let server = fake_writebook();
     let config = tempdir();
-    let (mut child, mut logs, endpoint) = serve(&server, &config, &[]);
+    let (mut child, mut logs, endpoint) = serve(&server, &config, &[], &[]);
 
     let anonymous = post(
         &endpoint,
@@ -266,6 +318,21 @@ fn serves_each_http_caller_with_their_own_token() {
 fn fake_writebook() -> Server {
     Server::start(|request| match (request.method.as_str(), request.path.as_str()) {
         _ if request.header("Authorization") == Some("Bearer wb_at_revoked") => reply(401, ""),
+        ("PATCH", _) if request.header("Authorization") == Some("Bearer wb_at_reader") => {
+            let mut refused = reply(403, "");
+            refused.headers.push((
+                "WWW-Authenticate",
+                r#"Bearer error="insufficient_scope", scope="read write""#.to_string(),
+            ));
+            refused
+        }
+        ("PATCH", _) if request.header("Authorization") == Some("Bearer wb_at_unnamed") => {
+            let mut refused = reply(403, "");
+            refused
+                .headers
+                .push(("WWW-Authenticate", r#"Bearer error="insufficient_scope""#.to_string()));
+            refused
+        }
         ("GET", path) if path.starts_with("/search.json?q=page") => {
             let hits: Vec<Value> =
                 (1..=60).map(|n| json!({ "title": format!("Page {n}"), "url": "http://books.test/4/handbook/12/page", "book": { "title": "Handbook" } })).collect();
@@ -415,7 +482,7 @@ fn initialize() -> Value {
 fn points_mcp_clients_at_the_writebook_to_sign_in_with() {
     let server = fake_writebook();
     let config = tempdir();
-    let (mut child, _logs, endpoint) = serve(&server, &config, &[]);
+    let (mut child, _logs, endpoint) = serve(&server, &config, &[], &[]);
     let base = endpoint.trim_end_matches("/mcp");
     let agent: ureq::Agent = ureq::Agent::config_builder().http_status_as_error(false).build().into();
 
@@ -472,10 +539,78 @@ fn points_mcp_clients_at_the_writebook_to_sign_in_with() {
 }
 
 #[test]
+fn checks_a_token_with_writebook_once_a_minute() {
+    let server = fake_writebook();
+    let config = tempdir();
+    let (mut child, _logs, endpoint) = serve(&server, &config, &[], &[]);
+
+    for id in 1..=3 {
+        post(
+            &endpoint,
+            Some("wb_at_bob"),
+            &json!({ "jsonrpc": "2.0", "id": id, "method": "tools/list" }),
+        );
+    }
+
+    let checks = server
+        .requests()
+        .into_iter()
+        .filter(|it| it.path == "/books.json" && it.header("Authorization") == Some("Bearer wb_at_bob"))
+        .count();
+    assert_eq!(checks, 1);
+
+    child.kill().unwrap();
+    child.wait().unwrap();
+}
+
+#[test]
+fn tells_a_read_only_connection_to_reconnect_to_change_books() {
+    let server = fake_writebook();
+    let config = tempdir();
+    let (mut child, _logs, endpoint) = serve(&server, &config, &[], &[]);
+
+    let (_, answer) = post(
+        &endpoint,
+        Some("wb_at_reader"),
+        &json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": { "name": "update_page", "arguments": { "book_id": 4, "page_id": 12, "fingerprint": "g", "markdown": "Call" } } }),
+    );
+    assert!(
+        answer.contains(r#"Reconnect the app and choose \"Read and change books\""#),
+        "{answer}"
+    );
+
+    child.kill().unwrap();
+    child.wait().unwrap();
+}
+
+#[test]
+fn serves_only_the_tools_that_read_when_the_environment_says_so() {
+    let server = fake_writebook();
+    let config = tempdir();
+    let (mut child, _logs, endpoint) = serve(&server, &config, &[], &[("WRITEBOOK_MCP_READ_ONLY", "true")]);
+
+    let (_, tools) = post(
+        &endpoint,
+        Some("wb_at_alice"),
+        &json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/list" }),
+    );
+    assert!(tools.contains(r#""name":"read_page""#), "{tools}");
+    assert!(!tools.contains(r#""name":"update_page""#), "{tools}");
+
+    child.kill().unwrap();
+    child.wait().unwrap();
+}
+
+#[test]
 fn names_the_public_url_a_proxy_hides() {
     let server = fake_writebook();
     let config = tempdir();
-    let (mut child, _logs, endpoint) = serve(&server, &config, &["--public-url", "https://mcp.example.com/"]);
+    let (mut child, _logs, endpoint) = serve(
+        &server,
+        &config,
+        &[],
+        &[("WRITEBOOK_MCP_PUBLIC_URL", "https://mcp.example.com/")],
+    );
     let agent: ureq::Agent = ureq::Agent::config_builder().http_status_as_error(false).build().into();
 
     let anonymous = agent.post(&endpoint).send_json(initialize()).unwrap();
@@ -500,10 +635,12 @@ fn serve(
     server: &Server,
     config: &std::path::Path,
     flags: &[&str],
+    envs: &[(&str, &str)],
 ) -> (std::process::Child, BufReader<std::process::ChildStderr>, String) {
     let mut child = Command::new(env!("CARGO_BIN_EXE_writebook"))
         .args(["mcp", "--serve", "127.0.0.1:0"])
         .args(flags)
+        .envs(envs.iter().copied())
         .env("WRITEBOOK_MCP_INSTANCE", &server.url)
         .env_remove("WRITEBOOK_TOKEN")
         .env("XDG_CONFIG_HOME", config)

@@ -26,6 +26,9 @@ Sign in to your Writebook. The CLI prints a link to approve in the browser:
 writebook instance add https://books.example.com
 ```
 
+To manage people and settings from `writebook tui`, an administrator ticks
+"Manage people and settings" when approving.
+
 Add `--read-only` if this device only needs to read books. To sign in without
 approving anything, use an API token from your Writebook profile instead. It
 can only read:
@@ -109,7 +112,7 @@ server behind https, with the proxy passing on the original `Host` and sending
 Writebook: every request's token passes through it.
 
 [doc/mcp-server.md](doc/mcp-server.md) shows how to set it up behind
-kamal-proxy, Caddy and Apache.
+kamal-proxy, Caddy and Apache, and with ONCE.
 
 To browse your books in the terminal, and add, delete, move and publish
 pages, run:
