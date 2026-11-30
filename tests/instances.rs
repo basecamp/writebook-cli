@@ -113,7 +113,7 @@ fn adds_instances_and_picks_them_by_alias_url_or_default() {
         .clone();
     assert_eq!(
         json,
-        serde_json::json!([{ "alias": "other", "url": other.url, "default": true, "profile": "default", "signed_in": true, "read_only": false, "api_token": false }])
+        serde_json::json!([{ "alias": "other", "url": other.url, "default": true, "profile": "default", "signed_in": true, "read_only": false, "sign_in": "browser" }])
     );
 
     let credentials = std::fs::read_to_string(config.join("writebook/credentials.json")).unwrap();

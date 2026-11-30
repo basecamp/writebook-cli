@@ -55,8 +55,8 @@ fn signs_in_with_an_api_token_from_standard_input() {
     let json: serde_json::Value =
         serde_json::from_str(&stdout(&writebook(&["instance", "list", "--json"], &env))).unwrap();
     assert_eq!(
-        (&json["data"][0]["api_token"], &json["data"][0]["read_only"]),
-        (&true.into(), &true.into())
+        (&json["data"][0]["sign_in"], &json["data"][0]["read_only"]),
+        (&"api-token".into(), &true.into())
     );
 
     let before = server.requests().len();

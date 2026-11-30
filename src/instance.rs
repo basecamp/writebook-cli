@@ -92,7 +92,7 @@ struct Row {
     profile: String,
     signed_in: bool,
     read_only: bool,
-    api_token: bool,
+    sign_in: Option<creds::SignInKind>,
 }
 
 impl Row {
@@ -105,7 +105,7 @@ impl Row {
     }
 
     fn status_cell(&self) -> String {
-        if self.api_token {
+        if self.sign_in == Some(creds::SignInKind::ApiToken) {
             format!("Signed in as {} with an API token", self.profile)
         } else if self.read_only {
             format!("Signed in as {}, read-only", self.profile)
@@ -134,7 +134,7 @@ pub fn list(format: Format) -> Result<()> {
             profile: instance.default_profile.clone(),
             signed_in: access.is_some(),
             read_only: access == Some(creds::Access::ReadOnly),
-            api_token: kind == Some(creds::SignInKind::ApiToken),
+            sign_in: kind,
         });
     }
 
