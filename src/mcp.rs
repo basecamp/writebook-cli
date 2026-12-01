@@ -1,11 +1,12 @@
 //! `writebook mcp`: Writebook books as MCP tools.
 //!
 //! On stdio it serves every instance in the inventory, with the person's own
-//! sign-ins, to an MCP client on the same machine. With --serve it serves one
-//! instance over HTTP, and every request has to include a Writebook token. The
-//! server sends that token only to that instance and uses no stored
-//! login, so a request without a token can't use anyone else's.
+//! sign-ins, to an MCP client on the same machine. `mcp serve` serves one
+//! instance over HTTP, and every request to /mcp has to include a Writebook
+//! token. The server sends that token only to that instance and uses no
+//! stored login, so a request without a token can't use anyone else's.
 
+mod exchange;
 mod log;
 mod tools;
 
@@ -28,22 +29,50 @@ use std::time::Instant;
 use crate::inventory::{self, Inventory};
 use crate::web::Web;
 use crate::{api, creds};
+use exchange::{Exchange, Exchanged};
 
-pub fn run(instance: Option<&str>, read_only: bool, serve: Option<&str>) -> Result<()> {
+const SECRET_VARIABLE: &str = "WRITEBOOK_MCP_SECRET";
+
+pub fn run(read_only: bool) -> Result<()> {
     let runtime = tokio::runtime::Builder::new_multi_thread().enable_all().build()?;
     log::start();
 
-    match serve {
-        None if instance.is_some() => {
-            bail!("--instance only goes with --serve: on stdio, every instance you added is served")
-        }
-        None => runtime.block_on(serve_stdio(read_only)),
-        Some(address) => {
-            let host = inventory::host(instance)?;
-            creds::ensure_private_connection(&host)?;
-            runtime.block_on(serve_http(host, read_only, address))
-        }
-    }
+    runtime.block_on(serve_stdio(read_only))
+}
+
+pub fn serve(instance: Option<&str>, read_only: bool, bind: &str, public_url: &str) -> Result<()> {
+    let host = inventory::host(instance)?;
+    creds::ensure_private_connection(&host)?;
+    let public_url = origin(public_url)
+        .filter(|it| it.starts_with("https://") || creds::is_local(it))
+        .context(
+            "--public-url takes the https address clients reach the server at, with no path, like https://mcp.example.com",
+        )?;
+    let secret = std::env::var(SECRET_VARIABLE)
+        .ok()
+        .filter(|it| !it.is_empty())
+        .with_context(|| format!("set {SECRET_VARIABLE} to the MCP_SERVER_SECRET your Writebook has"))?;
+    let exchange = Exchange::new(host.clone(), secret);
+    exchange.check_secret()?;
+
+    let runtime = tokio::runtime::Builder::new_multi_thread().enable_all().build()?;
+    log::start();
+
+    runtime.block_on(serve_http(host, read_only, bind, public_url, exchange))
+}
+
+fn origin(url: &str) -> Option<String> {
+    url::Url::parse(url)
+        .ok()
+        .filter(|it| {
+            matches!(it.scheme(), "http" | "https")
+                && it.host().is_some()
+                && it.path() == "/"
+                && it.query().is_none()
+                && it.fragment().is_none()
+                && it.username().is_empty()
+        })
+        .map(|it| it.origin().ascii_serialization())
 }
 
 async fn serve_stdio(read_only: bool) -> Result<()> {
@@ -71,22 +100,36 @@ async fn serve_stdio(read_only: bool) -> Result<()> {
     Ok(())
 }
 
-async fn serve_http(host: String, read_only: bool, address: &str) -> Result<()> {
+async fn serve_http(
+    host: String,
+    read_only: bool,
+    address: &str,
+    public_url: String,
+    exchange: Exchange,
+) -> Result<()> {
     let listener = tokio::net::TcpListener::bind(address)
         .await
         .with_context(|| format!("could not listen on {address}"))?;
-    let served = host.clone();
+    let gate = Gate {
+        exchange: exchange.clone(),
+        public_url,
+        writebook: host.clone(),
+    };
+    let logged = host.clone();
     let writebook = Writebook {
-        origin: Origin::Served { host },
+        origin: Origin::Served { host, exchange },
         read_only,
     };
 
     log::serving(
-        &served,
+        &logged,
         "http",
         Some(format!("http://{}/mcp", listener.local_addr()?)),
         read_only,
     );
+    if logged.starts_with("http://") {
+        log::unencrypted_instance();
+    }
 
     // Allow any Host header. Host checks stop a web page from using a local
     // server's stored login, and this server doesn't store one.
@@ -96,9 +139,15 @@ async fn serve_http(host: String, read_only: bool, address: &str) -> Result<()> 
         .with_json_response(true);
     let service: StreamableHttpService<Writebook, NeverSessionManager> =
         StreamableHttpService::new(move || Ok(writebook.clone()), Default::default(), config);
+    let metadata = gate.clone();
     let router = axum::Router::new()
         .route_service("/mcp", service)
-        .layer(middleware::from_fn(require_token))
+        .route_layer(middleware::from_fn_with_state(gate, require_token))
+        .route("/up", axum::routing::get(|| async { "ok\n" }))
+        .route(
+            "/.well-known/oauth-protected-resource/mcp",
+            axum::routing::get(move || async move { metadata.resource_metadata() }),
+        )
         .layer(middleware::from_fn(log_request));
 
     axum::serve(listener, router)
@@ -120,16 +169,60 @@ async fn log_request(request: Request, next: Next) -> Response {
     response
 }
 
-async fn require_token(request: Request, next: Next) -> Response {
-    if bearer(request.headers()).is_some() {
-        next.run(request).await
-    } else {
+async fn require_token(
+    axum::extract::State(gate): axum::extract::State<Gate>,
+    mut request: Request,
+    next: Next,
+) -> Response {
+    match bearer(request.headers()) {
+        None => gate.challenge(None, "a Writebook token is required\n"),
+        Some(token) => match gate.exchange.for_api(token).await {
+            Exchanged::Token(token) => {
+                request.extensions_mut().insert(token);
+                next.run(request).await
+            }
+            Exchanged::Refused => gate.challenge(Some("invalid_token"), "Writebook did not accept this token\n"),
+            Exchanged::Failed => {
+                (StatusCode::BAD_GATEWAY, "could not check the token with Writebook\n").into_response()
+            }
+        },
+    }
+}
+
+#[derive(Clone)]
+struct Gate {
+    exchange: Exchange,
+    public_url: String,
+    writebook: String,
+}
+
+impl Gate {
+    // https://www.rfc-editor.org/rfc/rfc9728#section-5.1
+    fn challenge(&self, error: Option<&str>, message: &'static str) -> Response {
+        let error = error.map(|it| format!(r#"error="{it}", "#)).unwrap_or_default();
+        let challenge = format!(
+            r#"Bearer {error}resource_metadata="{}/.well-known/oauth-protected-resource/mcp""#,
+            self.public_url
+        );
+
         (
             StatusCode::UNAUTHORIZED,
-            [(header::WWW_AUTHENTICATE, "Bearer")],
-            "a Writebook token is required\n",
+            [(header::WWW_AUTHENTICATE, challenge)],
+            message,
         )
             .into_response()
+    }
+
+    fn resource_metadata(&self) -> Response {
+        let metadata = serde_json::json!({
+            "resource": format!("{}/mcp", self.public_url),
+            "resource_name": "Writebook",
+            "authorization_servers": [self.writebook],
+            "scopes_supported": ["read", "write"],
+            "bearer_methods_supported": ["header"],
+        });
+
+        ([(header::CONTENT_TYPE, "application/json")], metadata.to_string()).into_response()
     }
 }
 
@@ -151,7 +244,7 @@ struct Writebook {
 #[derive(Clone)]
 enum Origin {
     Inventory,
-    Served { host: String },
+    Served { host: String, exchange: Exchange },
 }
 
 /// What a tool needs to talk to an instance as the caller.
@@ -209,7 +302,7 @@ impl ServerHandler for Writebook {
             Origin::Inventory => "Books on your Writebook instances. list_instances lists them, and every other tool \
                                   takes one as instance, or uses the default one."
                 .to_string(),
-            Origin::Served { host } => format!("Books on the Writebook at {host}."),
+            Origin::Served { host, .. } => format!("Books on the Writebook at {host}."),
         };
         let changes = if self.read_only {
             "Nothing here can change a book."
@@ -242,19 +335,18 @@ impl ServerHandler for Writebook {
         request: CallToolRequestParams,
         context: RequestContext<RoleServer>,
     ) -> Result<CallToolResponse, ErrorData> {
-        let served = match &self.origin {
-            Origin::Inventory => None,
-            Origin::Served { host } => match context
-                .extensions
-                .get::<Parts>()
-                .and_then(|parts| bearer(&parts.headers))
-            {
-                Some(token) => Some(Connection {
-                    host: host.clone(),
-                    caller_token: Some(token),
-                }),
-                None => return Ok(failure("a Writebook token is required").into()),
-            },
+        let api_token = context
+            .extensions
+            .get::<Parts>()
+            .and_then(|parts| parts.extensions.get::<exchange::ApiToken>())
+            .cloned();
+        let served = match (&self.origin, &api_token) {
+            (Origin::Inventory, _) => None,
+            (Origin::Served { host, .. }, Some(token)) => Some(Connection {
+                host: host.clone(),
+                caller_token: Some(token.0.clone()),
+            }),
+            (Origin::Served { .. }, None) => return Ok(failure("a Writebook token is required").into()),
         };
 
         let read_only = self.read_only;
@@ -276,9 +368,21 @@ impl ServerHandler for Writebook {
             )]),
             // The CLI's message for a rejected token tells you to sign in
             // again, which doesn't apply to a token sent over HTTP.
-            (Err(error), Origin::Served { host }) if error.downcast_ref::<api::TokenRejected>().is_some() => {
+            (Err(error), Origin::Served { host, exchange }) if error.downcast_ref::<api::TokenRejected>().is_some() => {
+                if let Some(token) = &api_token {
+                    exchange.forget(token);
+                }
                 failure(&format!("{host} did not accept your Writebook token"))
             }
+            (Err(error), Origin::Served { .. }) => match error.downcast_ref::<api::ScopeTooNarrow>() {
+                Some(refusal) if refusal.missing == api::MissingScope::Write => failure(
+                    "Writebook says this connection can only read. Reconnect the app and choose \"Read and change books\"",
+                ),
+                Some(_) => failure(
+                    "Writebook says this connection doesn't have the access to do that. Reconnect the app and approve the access it needs",
+                ),
+                None => failure(&format!("{error:#}")),
+            },
             (Err(error), _) => failure(&format!("{error:#}")),
         }
         .into())

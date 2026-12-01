@@ -77,6 +77,59 @@ impl std::fmt::Display for ApiError {
 
 impl std::error::Error for ApiError {}
 
+#[derive(Debug)]
+pub struct ScopeTooNarrow {
+    pub missing: MissingScope,
+    sign_in: Option<String>,
+}
+
+#[derive(Debug, PartialEq)]
+pub enum MissingScope {
+    Write,
+    Admin,
+    Unnamed,
+}
+
+impl MissingScope {
+    // https://www.rfc-editor.org/rfc/rfc6750#section-3
+    fn from_challenge(challenge: &str) -> MissingScope {
+        match challenge.split("scope=\"").nth(1).and_then(|it| it.split('"').next()) {
+            Some(scope) if scope.split(' ').any(|it| it == "admin") => MissingScope::Admin,
+            Some(_) => MissingScope::Write,
+            None => MissingScope::Unnamed,
+        }
+    }
+}
+
+impl std::fmt::Display for ScopeTooNarrow {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let (refusal, approval) = match self.missing {
+            MissingScope::Write => (
+                "can only read, so it can't change books",
+                "approve reading and changing books",
+            ),
+            MissingScope::Admin => (
+                "can't manage people and settings",
+                "tick \"Manage people and settings\"",
+            ),
+            MissingScope::Unnamed => ("wasn't given access to do that", "approve the access it needs"),
+        };
+
+        match &self.sign_in {
+            Some(sign_in) => write!(
+                f,
+                "Writebook says this sign-in {refusal}. Sign in again with `{sign_in}` and {approval}"
+            ),
+            None => write!(
+                f,
+                "Writebook says the token in WRITEBOOK_TOKEN {refusal}. Use a token that has the access it needs"
+            ),
+        }
+    }
+}
+
+impl std::error::Error for ScopeTooNarrow {}
+
 /// The site turned the token away.
 #[derive(Debug)]
 pub struct TokenRejected {
@@ -205,7 +258,8 @@ impl Client {
     }
 
     fn request(&mut self, path: &str, request: Request) -> Result<Value> {
-        response_json(path, self.send_renewing(|client| client.send(path, &request))?)
+        let response = self.send_renewing(|client| client.send(path, &request))?;
+        response_json(&self.host, path, response)
     }
 
     fn multipart(&mut self, path: &str, method: MultipartMethod, parts: &[Part]) -> Result<Value> {
@@ -213,10 +267,8 @@ impl Client {
         let body = multipart_body(&boundary, parts);
         let content_type = format!("multipart/form-data; boundary={boundary}");
 
-        response_json(
-            path,
-            self.send_renewing(|client| client.send_multipart(path, method, &content_type, &body))?,
-        )
+        let response = self.send_renewing(|client| client.send_multipart(path, method, &content_type, &body))?;
+        response_json(&self.host, path, response)
     }
 
     fn send_renewing(&mut self, send: impl Fn(&Client) -> Result<Response>) -> Result<Response> {
@@ -347,10 +399,27 @@ pub fn url_on(host: &str, path: &str) -> Result<String> {
     }
 }
 
-fn response_json(path: &str, mut response: Response) -> Result<Value> {
+fn response_json(host: &str, path: &str, mut response: Response) -> Result<Value> {
     let status = response.status().as_u16();
-    let text = response.body_mut().read_to_string();
+    let challenge = response
+        .headers()
+        .get("www-authenticate")
+        .and_then(|it| it.to_str().ok())
+        .filter(|it| it.contains("insufficient_scope"))
+        .map(str::to_string);
 
+    if let (403, Some(challenge)) = (status, challenge) {
+        Err(ScopeTooNarrow {
+            missing: MissingScope::from_challenge(&challenge),
+            sign_in: creds::sign_in_again_command(host),
+        }
+        .into())
+    } else {
+        answer_json(path, status, response.body_mut().read_to_string())
+    }
+}
+
+fn answer_json(path: &str, status: u16, text: Result<String, ureq::Error>) -> Result<Value> {
     if (200..300).contains(&status) {
         let text = text.with_context(|| format!("could not read the answer to {path}"))?;
 

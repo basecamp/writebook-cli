@@ -103,6 +103,9 @@ the user. It fails, and the error message says which command to run.
 If you only need to read books, add `--read-only` in step 1. The sign-in can
 read books but can't change them, so `push` fails. The approval page tells
 the user that the device will only be able to read.
+
+An administrator who wants to manage people and settings in `writebook tui`
+must tick "Manage people and settings" on the approval page.
 In `writebook tui`, creating a book needs a sign-in that can write: a
 read-only one isn't offered "new book".
 
@@ -284,13 +287,15 @@ claude mcp add writebook -- writebook mcp
 To give other people's agents access to one instance, run it as a server:
 
 ```sh
-writebook mcp --instance https://books.example.com --serve 0.0.0.0:8080
+WRITEBOOK_MCP_SECRET=<secret> writebook mcp serve \
+  --instance https://books.example.com --public-url https://mcp.example.com
 ```
 
-The server doesn't use the user's sign-in. Each request must send a Writebook
-token as a Bearer header. The server sends the token only to that instance. The
-server uses plain HTTP, so put it behind https unless it listens only on this
-computer. The Docker image `ghcr.io/basecamp/writebook-cli` runs the same
-command.
+The server doesn't use the user's sign-in. Agents sign in to the instance with
+OAuth, and the instance issues them tokens that only this server accepts. The
+instance needs `MCP_SERVER_URL` set to the public URL followed by `/mcp`, and
+`MCP_SERVER_SECRET` set to the same secret. The server uses plain HTTP, so put
+it behind https. The Docker image `ghcr.io/basecamp/writebook-cli` runs this
+server on port 80 unless you give it another command.
 
 If you already use the CLI, you don't need the MCP server.
