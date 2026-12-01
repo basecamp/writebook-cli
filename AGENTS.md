@@ -19,7 +19,8 @@ The tool is strict on purpose and has few options. Add a command to it, in
 `crates/writebook-dev`, rather than a one-off script.
 
 Read the code-style skill (`.agents/skills/code-style/SKILL.md`) before writing or changing
-Rust. `doc/review.md` holds the rules a pull request is reviewed against.
+Rust. `doc/review.md` holds the rules a pull request is reviewed against, including what
+belongs in `skills/writebook/SKILL.md` (DOC-3).
 
 Before you open a pull request, run `bin/dev code lint` and `bin/dev test run`. Once it's open,
 run `bin/dev code review` and fix what it finds.

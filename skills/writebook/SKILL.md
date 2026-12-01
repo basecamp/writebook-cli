@@ -86,8 +86,7 @@ profile, pass `--profile <name>`.
 Signing in uses the browser. The CLI prints a link. The user opens the link on
 any device, signs in to Writebook, and approves the request. Writebook then
 shows an approval code. The user types the code into the CLI, or waits until
-the CLI sees the approval. The CLI stores the sign-in in the system keyring
-and renews it when it expires.
+the CLI sees the approval.
 
 When you run the CLI as an agent, the user can't type into the CLI, so signing
 in takes these steps:
@@ -106,6 +105,7 @@ the user that the device will only be able to read.
 
 An administrator who wants to manage people and settings in `writebook tui`
 must tick "Manage people and settings" on the approval page.
+
 In `writebook tui`, creating a book needs a sign-in that can write: a
 read-only one isn't offered "new book".
 
@@ -291,11 +291,6 @@ WRITEBOOK_MCP_SECRET=<secret> writebook mcp serve \
   --instance https://books.example.com --public-url https://mcp.example.com
 ```
 
-The server doesn't use the user's sign-in. Agents sign in to the instance with
-OAuth, and the instance issues them tokens that only this server accepts. The
-instance needs `MCP_SERVER_URL` set to the public URL followed by `/mcp`, and
-`MCP_SERVER_SECRET` set to the same secret. The server uses plain HTTP, so put
-it behind https. The Docker image `ghcr.io/basecamp/writebook-cli` runs this
-server on port 80 unless you give it another command.
+Agents that connect to it sign in to the instance with OAuth.
 
 If you already use the CLI, you don't need the MCP server.
