@@ -93,14 +93,12 @@ It can also be used as a server to give anyone's agent access to a Writebook
 instance using their own logins:
 
 ```sh
-writebook mcp --instance https://books.example.com --serve 127.0.0.1:8080
+WRITEBOOK_MCP_SECRET=<secret> writebook mcp serve \
+  --instance https://books.example.com --public-url https://mcp.example.com
 ```
 
-Or run it with Docker:
-
-```sh
-docker run -p 8080:8080 ghcr.io/basecamp/writebook-cli mcp --instance https://books.example.com --serve 0.0.0.0:8080
-```
+[doc/mcp-server.md](doc/mcp-server.md) explains how to set it up, with ONCE or
+behind a proxy.
 
 To browse your books in the terminal, and add, delete, move and publish
 pages, run:

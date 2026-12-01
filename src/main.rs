@@ -155,19 +155,15 @@ enum Command {
     #[usage(help_heading = "Setup commands")]
     Upgrade,
     #[usage(
-        help = "Let agents read and edit books on every instance you added, through MCP: `claude mcp add writebook -- writebook mcp`. With --serve it gives anyone's agent access to one instance over HTTP at /mcp, using their own login: every request has to include a Writebook token as a Bearer header. It serves plain HTTP, so put it behind https unless it only listens on this machine"
+        help = "Let agents read and edit books on every instance you added, through MCP: `claude mcp add writebook -- writebook mcp`"
     )]
     #[usage(help_heading = "Agent commands")]
     Mcp {
-        #[usage(help = "With --serve, the instance alias or URL to serve (defaults to the default instance)")]
-        #[usage(long)]
-        instance: Option<String>,
         #[usage(help = "Serve only the tools that read")]
-        #[usage(long)]
+        #[usage(long, global, env = "WRITEBOOK_MCP_READ_ONLY")]
         read_only: bool,
-        #[usage(help = "Serve over HTTP at this address, like 127.0.0.1:8080, instead of stdio")]
-        #[usage(long)]
-        serve: Option<String>,
+        #[usage(subcommand)]
+        command: Option<McpCommand>,
     },
     #[usage(help = "Browse your instances' books in the terminal, and arrange their pages")]
     Tui,
@@ -176,6 +172,26 @@ enum Command {
     Skill {
         #[usage(subcommand)]
         command: SkillCommand,
+    },
+}
+
+#[derive(Subcommands)]
+enum McpCommand {
+    #[usage(
+        help = "Serve one instance over HTTP at /mcp. Agents sign in to the instance with OAuth, and the server exchanges their tokens with the instance using the secret in WRITEBOOK_MCP_SECRET, which must match the instance's MCP_SERVER_SECRET. The server uses plain HTTP, so put it behind https"
+    )]
+    Serve {
+        #[usage(help = "The instance alias or URL to serve (defaults to the default instance)")]
+        #[usage(long, env = "WRITEBOOK_MCP_INSTANCE")]
+        instance: Option<String>,
+        #[usage(help = "The address to listen on")]
+        #[usage(long, env = "WRITEBOOK_MCP_BIND", default = "127.0.0.1:8080")]
+        bind: String,
+        #[usage(
+            help = "The https address clients reach the server at, like https://mcp.example.com. Your Writebook's MCP_SERVER_URL is this address followed by /mcp"
+        )]
+        #[usage(long, env = "WRITEBOOK_MCP_PUBLIC_URL")]
+        public_url: String,
     },
 }
 
@@ -444,11 +460,14 @@ fn run(cli: Cli) -> Result<()> {
             instance.as_deref(),
             Format::from_flags(json, markdown, jq)?,
         ),
-        Command::Mcp {
-            instance,
-            read_only,
-            serve,
-        } => mcp::run(instance.as_deref(), read_only, serve.as_deref()),
+        Command::Mcp { read_only, command } => match command {
+            None => mcp::run(read_only),
+            Some(McpCommand::Serve {
+                instance,
+                bind,
+                public_url,
+            }) => mcp::serve(instance.as_deref(), read_only, &bind, &public_url),
+        },
         Command::Tui => tui::run(),
         Command::Setup => setup::run(),
         Command::Skill { command } => match command {

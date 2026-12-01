@@ -102,6 +102,10 @@ the user. It fails, and the error message says which command to run.
 If you only need to read books, add `--read-only` in step 1. The sign-in can
 read books but can't change them, so `push` fails. The approval page tells
 the user that the device will only be able to read.
+
+An administrator who wants to manage people and settings in `writebook tui`
+must tick "Manage people and settings" on the approval page.
+
 In `writebook tui`, creating a book needs a sign-in that can write: a
 read-only one isn't offered "new book".
 
@@ -283,9 +287,10 @@ claude mcp add writebook -- writebook mcp
 To give other people's agents access to one instance, run it as a server:
 
 ```sh
-writebook mcp --instance https://books.example.com --serve 0.0.0.0:8080
+WRITEBOOK_MCP_SECRET=<secret> writebook mcp serve \
+  --instance https://books.example.com --public-url https://mcp.example.com
 ```
 
-Each request to the server sends a Writebook token as a Bearer header.
+Agents that connect to it sign in to the instance with OAuth.
 
 If you already use the CLI, you don't need the MCP server.

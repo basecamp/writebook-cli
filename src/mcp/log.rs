@@ -34,6 +34,14 @@ pub fn serving(instance: &str, transport: &str, address: Option<String>, read_on
     info!(target: TARGET, event = "serving", instance, transport, address, read_only);
 }
 
+pub fn unencrypted_instance() {
+    warn!(
+        target: TARGET,
+        event = "unencrypted_instance",
+        message = "the instance uses http, so agents' tokens are sent to it unencrypted"
+    );
+}
+
 pub fn http_request(method: &Method, status: u16, duration: Duration) {
     info!(target: TARGET, event = "http_request", method = method.as_str(), status, duration_ms = duration.as_millis() as u64);
 }

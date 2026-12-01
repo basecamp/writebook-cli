@@ -10,6 +10,8 @@ struct Workplace {
     invite: &'static str,
     can_administer: bool,
     failing: bool,
+    scope_too_narrow: bool,
+    without_admin_scope: bool,
     profile_email: String,
     wrong_password: bool,
 }
@@ -17,13 +19,19 @@ struct Workplace {
 fn workplace(can_administer: bool) -> (Tui, Arc<Mutex<Workplace>>) {
     let state = Arc::new(Mutex::new(Workplace {
         people: vec![
-            (1, "Me", "administrator".to_string()),
+            (
+                1,
+                "Me",
+                if can_administer { "administrator" } else { "member" }.to_string(),
+            ),
             (2, "Kevin", "member".to_string()),
             (3, "Jason", "member".to_string()),
         ],
         invite: "abc",
         can_administer,
         failing: false,
+        scope_too_narrow: false,
+        without_admin_scope: false,
         profile_email: "me@example.com".to_string(),
         wrong_password: false,
     }));
@@ -36,6 +44,13 @@ fn workplace(can_administer: bool) -> (Tui, Arc<Mutex<Workplace>>) {
 
         if write && state.failing && request.path != "/users/1/profile.json" {
             reply(403, r#"{"error":"Only administrators can do that"}"#)
+        } else if write && state.scope_too_narrow && request.path != "/users/1/profile.json" {
+            let mut refused = reply(403, "");
+            refused.headers.push((
+                "WWW-Authenticate",
+                r#"Bearer error="insufficient_scope", scope="read write admin""#.to_string(),
+            ));
+            refused
         } else {
             match (request.method.as_str(), request.path.as_str()) {
                 ("GET", "/books.json") => json(json!([{ "id": 1, "title": "Handbook", "editable": true }])),
@@ -45,9 +60,13 @@ fn workplace(can_administer: bool) -> (Tui, Arc<Mutex<Workplace>>) {
                         .iter()
                         .map(|(id, name, role)| json!({ "id": id, "name": name, "role": role, "current": *id == 1 }))
                         .collect();
-                    json(
-                        json!({ "users": users, "join_url": format!("http://{host}/join/{}", state.invite), "can_administer": state.can_administer }),
-                    )
+                    if state.without_admin_scope {
+                        json(json!({ "users": users, "can_administer": false }))
+                    } else {
+                        json(
+                            json!({ "users": users, "join_url": format!("http://{host}/join/{}", state.invite), "can_administer": state.can_administer }),
+                        )
+                    }
                 }
                 ("PATCH", path) if path.starts_with("/users/") && path.ends_with("/profile.json") => {
                     if state.wrong_password {
@@ -313,6 +332,41 @@ fn a_server_error_on_a_change_shows_a_notice_and_keeps_the_list_as_it_was() {
     assert_eq!(state.people.len(), 3);
     assert_eq!(state.people[1].2, "member");
     assert_eq!(state.invite, "abc");
+}
+
+#[test]
+fn an_administrator_whose_sign_in_cant_manage_people_is_told_to_sign_in_again() {
+    let (mut tui, state) = workplace(true);
+    state.lock().unwrap().without_admin_scope = true;
+    tui.press(KeyCode::Enter);
+    tui.wait_for("Handbook");
+    tui.press(KeyCode::Char('s'));
+
+    let screen = tui.wait_for("This sign-in can't manage people");
+    assert!(
+        screen.contains("Use a WRITEBOOK_TOKEN that can manage people and settings"),
+        "{screen}"
+    );
+    assert!(!screen.contains("‹"), "{screen}");
+    assert!(!screen.contains("remove"), "{screen}");
+
+    tui.press(KeyCode::Down);
+    tui.press(KeyCode::Right);
+    tui.press(KeyCode::Char('d'));
+    let screen = tui.screen();
+    assert!(!screen.contains("Remove Kevin?"), "{screen}");
+    assert_eq!(state.lock().unwrap().people[1].2, "member");
+}
+
+#[test]
+fn a_sign_in_that_loses_the_admin_scope_says_to_sign_in_again() {
+    let (mut tui, state) = settings(true);
+    state.lock().unwrap().scope_too_narrow = true;
+
+    tui.press(KeyCode::Down);
+    tui.press(KeyCode::Right);
+    let screen = tui.wait_for("can't manage people and settings");
+    assert!(row(&screen, "Kevin").ends_with("‹ member ›"), "{screen}");
 }
 
 #[test]

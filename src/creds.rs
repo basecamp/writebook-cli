@@ -188,7 +188,7 @@ pub fn normalize_host(host: &str) -> String {
     host.trim().trim_end_matches('/').to_lowercase()
 }
 
-fn is_local(host: &str) -> bool {
+pub fn is_local(host: &str) -> bool {
     let name = host.trim_start_matches("http://").split(':').next().unwrap_or_default();
     matches!(name, "localhost" | "127.0.0.1") || host.trim_start_matches("http://").starts_with("[::1]")
 }
@@ -303,6 +303,19 @@ impl std::fmt::Display for RenewalFailed {
 }
 
 impl std::error::Error for RenewalFailed {}
+
+/// The command that signs the current profile in again, unless the token
+/// came from WRITEBOOK_TOKEN, which signing in again wouldn't change.
+pub fn sign_in_again_command(host: &str) -> Option<String> {
+    if GIVEN_TOKEN.get().is_some() {
+        None
+    } else {
+        match inventory::profile_for(host) {
+            Ok(profile) => Some(inventory::sign_in_command(host, &profile)),
+            Err(_) => Some(format!("writebook instance add {host}")),
+        }
+    }
+}
 
 pub fn rejected_token_advice(host: &str) -> String {
     if GIVEN_TOKEN.get().is_some() {
@@ -483,21 +496,38 @@ fn access_from(body: &Value) -> Access {
 }
 
 fn request_device_authorization(host: &str, access: Access) -> Result<Value> {
-    let scope = match access {
-        Access::Full => "read write",
-        Access::ReadOnly => "read",
+    let (status, body) = match access {
+        Access::ReadOnly => post_device_authorization(host, "read")?,
+        Access::Full => match post_device_authorization(host, "read write admin")? {
+            (400, body) if body["error"] == "invalid_scope" => post_device_authorization(host, "read write")?,
+            answer => answer,
+        },
     };
 
+    if status == 200 {
+        Ok(body)
+    } else {
+        bail!("{host} does not support device sign-in — is it running a Writebook with the CLI API?")
+    }
+}
+
+fn post_device_authorization(host: &str, scope: &str) -> Result<(u16, Value)> {
     let mut response = api::agent()
         .post(&format!("{host}/oauth/device_authorizations"))
         .send_form([("client_id", CLIENT_ID), ("scope", scope)])
         .with_context(|| format!("could not reach {host}"))?;
 
-    if response.status() != 200 {
-        bail!("{host} does not support device sign-in — is it running a Writebook with the CLI API?");
-    }
+    let status = response.status().as_u16();
 
-    Ok(response.body_mut().read_json()?)
+    if status == 200 {
+        let body = response
+            .body_mut()
+            .read_json()
+            .with_context(|| format!("{host} sent a device sign-in answer the CLI can't read"))?;
+        Ok((status, body))
+    } else {
+        Ok((status, response.body_mut().read_json().unwrap_or(Value::Null)))
+    }
 }
 
 fn post_token_request(host: &str, form: &[(&str, &str)]) -> Result<(u16, Value)> {
