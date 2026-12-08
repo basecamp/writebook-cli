@@ -1,0 +1,15 @@
+{
+  "name": "writebook-cli",
+  "description": "The Writebook agent skill, from the writebook CLI.",
+  "owner": {
+    "name": "37signals",
+    "email": "support@37signals.com"
+  },
+  "plugins": [
+    {
+      "name": "writebook",
+      "source": "./skills",
+      "description": "Read and edit Writebook books with the writebook CLI."
+    }
+  ]
+}

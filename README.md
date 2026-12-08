@@ -18,6 +18,16 @@ omarchy-mise-install github:basecamp/writebook-cli writebook
 
 To upgrade, run `writebook upgrade`.
 
+To give Claude Code the agent skill, install it as a plugin:
+
+```sh
+claude plugin marketplace add basecamp/writebook-cli
+claude plugin install writebook@writebook-cli
+```
+
+Each release updates it. To get the update, run
+`claude plugin update writebook@writebook-cli`.
+
 ## Usage
 
 Sign in to your Writebook. The CLI prints a link to approve in the browser:
