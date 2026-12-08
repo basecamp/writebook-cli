@@ -45,6 +45,7 @@ if [[ ! "$VERSION" =~ ^${NUMBER}\.${NUMBER}\.${NUMBER}(-${IDENTIFIER}(\.${IDENTI
 fi
 
 TAG="v${VERSION}"
+PLUGIN_JSON=skills/.claude-plugin/plugin.json
 PRERELEASE=0
 if [[ "$VERSION" == *-* ]]; then
   PRERELEASE=1
@@ -71,7 +72,7 @@ fi
 # so the next attempt starts there.
 restore() {
   if [[ "$1" -ne 0 ]]; then
-    git checkout --quiet HEAD -- Cargo.toml Cargo.lock || true
+    git checkout --quiet HEAD -- Cargo.toml Cargo.lock "$PLUGIN_JSON" || true
     if [[ "$(git rev-parse --abbrev-ref HEAD)" != "$DEFAULT_BRANCH" ]]; then
       git switch --quiet "$DEFAULT_BRANCH" || true
     fi
@@ -142,6 +143,13 @@ next_steps() {
   echo "     It finds the version set and pushes the tag."
 }
 
+set_version() {
+  perl -0pi -e "s/^version = \".*\"/version = \"${VERSION}\"/m" Cargo.toml
+  perl -0pi -e "s/\"version\": \".*?\"/\"version\": \"${VERSION}\"/" "$PLUGIN_JSON"
+  cargo update --workspace --offline --quiet
+  git add Cargo.toml Cargo.lock "$PLUGIN_JSON"
+}
+
 open_release_pr() {
   local branch="release/${TAG}" existing url
   command -v gh >/dev/null 2>&1 || die "gh is needed to open the release PR (https://cli.github.com)."
@@ -164,15 +172,13 @@ open_release_pr() {
 
   info "Setting the version to $VERSION on $branch"
   git switch --quiet -c "$branch"
-  perl -0pi -e "s/^version = \".*\"/version = \"${VERSION}\"/m" Cargo.toml
-  cargo update --workspace --offline --quiet
-  git add Cargo.toml Cargo.lock
+  set_version
   git commit --quiet -m "Set the version to ${VERSION}"
   git push --quiet --set-upstream origin "$branch"
 
   url=$(gh pr create --base "$DEFAULT_BRANCH" --head "$branch" --label release \
     --title "Prepare ${TAG} release" \
-    --body "Sets the version in \`Cargo.toml\` to ${VERSION}.
+    --body "Sets the version in \`Cargo.toml\` and the Claude Code plugin to ${VERSION}.
 
 Opened by \`scripts/release.sh\`. Once this is merged, run \`scripts/release.sh ${VERSION}\` again from an up-to-date \`${DEFAULT_BRANCH}\` to push the ${TAG} tag.")
   git switch --quiet "$DEFAULT_BRANCH"
