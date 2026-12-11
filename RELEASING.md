@@ -10,6 +10,9 @@ scripts/release.sh 0.2.0   # pushes the v0.2.0 tag
 
 The tag must point at a commit whose `Cargo.toml` has the same version, so the
 first run sets the version on a `release/v0.2.0` branch and opens a PR for it.
+It sets the same version in the Claude Code plugin
+(`skills/.claude-plugin/plugin.json`), which is how installed plugins see an
+update.
 The second run finds the version set and pushes the tag. The script never
 pushes to `main`.
 

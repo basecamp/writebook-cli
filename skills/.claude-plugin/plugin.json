@@ -1,0 +1,12 @@
+{
+  "name": "writebook",
+  "version": "0.5.0",
+  "description": "Read and edit Writebook books with the writebook CLI.",
+  "author": {
+    "name": "37signals",
+    "email": "support@37signals.com"
+  },
+  "homepage": "https://github.com/basecamp/writebook-cli",
+  "repository": "https://github.com/basecamp/writebook-cli",
+  "skills": "./"
+}
